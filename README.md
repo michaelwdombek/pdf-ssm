@@ -1,120 +1,117 @@
 # SignDesk
 
-A privacy-first, browser-based document signing and stamping tool. Upload a document, place signatures and stamps on any page, then download a flattened PDF with all annotations baked in. All processing runs entirely in the browser — no document data is ever sent to a server.
+A very simple page (in German) for the documents of a small team, with
+[Paperless-ngx](https://docs.paperless-ngx.com/) hidden behind it.
 
-## Screenshots
+- Two big buttons: upload an invoice or anything else (PDF, JPEG, PNG, TIFF, WebP)
+- Library with search in names, recognised text and translations
+- Put stamps, signatures, dates and remarks on a page; the original file is always kept
+- Merge and split documents, assign them to accounts, download them
+- Foreign documents are translated into German, invoice amounts are recognised and converted to
+  euros with the ECB rate of the invoice date
+- API for AI agents, with a key and rights for each agent
 
-*Coming after v1 release.*
+There is one password for the whole team and everybody sees every document. Run it in an internal
+network behind an HTTPS proxy, not on the internet. The name a person enters is only a note in the
+history, not a proof. A signature put on a page is a picture, not an electronic signature with a
+certificate.
 
-## Quick Start
+## How it works
 
-```bash
-docker compose up -d
+```
+browser, agents -> SignDesk (web page, API, worker) -> Paperless-ngx (files, OCR, search)
+                                                   -> OpenAI-compatible endpoint (optional)
+                                                   -> ECB exchange rates (one public file)
 ```
 
-Access at [http://localhost:8420](http://localhost:8420).
+SignDesk is the only client of Paperless; its token never reaches the browser. All document data is
+in Paperless. The volume `/data` only holds stamps, and signatures that people released for agents.
+Personal signatures stay in the browser.
 
-## Deployment Behind nginx + Authentik
+| In SignDesk | In Paperless |
+|---|---|
+| Invoice / other | Document type `Rechnung` / `Sonstiges` |
+| Account | Tag `Konto: <name>` |
+| Stamped document | New version, the original stays |
+| Merged or split | New documents, the old ones get the tag `Ersetzt` and are hidden |
+| History | Notes |
+| Language, translation, amount, rate | Custom fields |
 
-### nginx Reverse Proxy Configuration
+Types, tags and fields are created at the first start. Documents cannot be deleted in SignDesk, only
+in Paperless.
 
-```nginx
-server {
-    server_name signdesk.yourdomain.com;
+The worker handles new documents one after the other. If the model is offline, they wait. An amount
+is only taken over if it is in the text of the document, but it can still be the wrong one: people
+have to check it.
 
-    # Authentik forward auth
-    location /outpost.goauthentik.io {
-        proxy_pass https://auth.yourdomain.com;
-        # ... (standard Authentik outpost config)
-    }
+## Installation
 
-    location / {
-        auth_request /outpost.goauthentik.io/auth/nginx;
-        error_page 401 = @goauthentik_proxy_signin;
+1. Run Paperless-ngx 3.x with `PAPERLESS_CONSUMER_DELETE_DUPLICATES=true`, reachable only for
+   SignDesk. Create a normal user and an API token for it.
+2. Copy [deploy/signdesk.env.example](deploy/signdesk.env.example) to `/etc/signdesk/signdesk.env`
+   (mode 600) and fill it in.
+3. Create `/etc/signdesk/agents.json`, `[]` if there are no agents. It must be readable for user
+   1000 of the container.
+4. Copy [deploy/signdesk.container](deploy/signdesk.container) to `/etc/containers/systemd/`, then
+   `systemctl daemon-reload && systemctl start signdesk`.
+5. Put an HTTPS proxy in front (the login cookie needs HTTPS) and allow request bodies of 50 MB.
 
-        proxy_pass http://127.0.0.1:8420;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+More settings with their defaults are in [server/src/config.ts](server/src/config.ts).
 
-        # Increase body size for large document uploads
-        client_max_body_size 50m;
-    }
+Back up Paperless (database and media) and the volume `signdesk-data`.
 
-    @goauthentik_proxy_signin {
-        return 302 https://auth.yourdomain.com/outpost.goauthentik.io/start?rd=$scheme://$host$request_uri;
-    }
-}
+## Agents
+
+```json
+[{ "name": "bookkeeper", "keySha256": "<sha256 of the key>", "rights": ["read", "upload", "edit"] }]
 ```
 
-### Notes
+Create a key with `openssl rand -hex 32` and its hash with `printf %s "$KEY" | sha256sum`. Restart
+SignDesk after changes.
 
-- SignDesk has no built-in authentication — auth is handled entirely at the proxy layer.
-- The app is stateless: no documents are stored server-side.
+| Right | Allows |
+|---|---|
+| `read` | Search, read and download |
+| `upload` | Add documents |
+| `edit` | Change name, type, date, account and amount, merge, split |
+| `stamp` | Put stamps, dates and remarks on pages |
+| `sign` | Put signatures on pages, only those released for agents |
+
+Every request needs `Authorization: Bearer <key>`. Changes also need `X-On-Behalf-Of: <person>`
+(percent-encoded). Both names are written to the history of the document.
+
+| Request | Purpose |
+|---|---|
+| `GET /api/documents?q=&type=invoice\|other&account=&page=` | Search, `account=none`: without account |
+| `POST /api/documents` | Upload, multipart: `type`, `title` (optional), then `file`; returns `task` |
+| `GET /api/tasks/:task` | `working`, `done` (with `document`) or `failed` (with `message`) |
+| `GET /api/documents/:id` | Details, text, translation, history |
+| `GET /api/documents/:id/file` | Current PDF; `/original` for the uploaded file |
+| `PATCH /api/documents/:id` | `title`, `type`, `date`, `account`, `amount` with `currency` |
+| `POST /api/documents/merge` | `{"documents": [1, 2], "title": "..."}` |
+| `POST /api/documents/:id/split` | `{"starts": [3]}`: the second part starts at page 3 |
+| `POST /api/documents/:id/stamp` | `{"items": [...]}`, see below |
+| `GET /api/accounts`, `GET /api/assets` | Accounts; stamps and released signatures |
+
+Positions and sizes are fractions of the page as displayed, from the top left corner:
+
+```json
+{"items": [
+  {"kind": "text", "page": 1, "x": 0.1, "y": 0.8, "size": 0.025, "text": "Geprüft"},
+  {"kind": "stamp", "page": 1, "x": 0.6, "y": 0.1, "w": 0.2, "h": 0.05, "asset": "<id>"},
+  {"kind": "signature", "page": 1, "x": 0.6, "y": 0.8, "w": 0.2, "h": 0.05, "asset": "<id>"}
+]}
+```
 
 ## Development
 
-Requirements: Node 22+
+Needs Node 22 and a Paperless for testing. Never test with real documents.
 
 ```bash
-npm install
-npm run dev
+cd server && npm ci && npm test
+set -a; . ./dev.env; set +a        # see deploy/signdesk.env.example, with COOKIE_SECURE=false
+npm run dev                        # API on port 3001
+cd .. && npm ci && npm run dev     # page on http://localhost:5173
 ```
 
-App runs at [http://localhost:5173](http://localhost:5173).
-
-## Building the Container
-
-```bash
-docker build -t signdesk .
-```
-
-Or pull from GHCR:
-
-```bash
-docker pull ghcr.io/<org>/signdesk:latest
-```
-
-## Supported Formats
-
-### Input Documents
-
-| Format | Notes |
-|---|---|
-| PDF (`.pdf`) | Direct rendering |
-| Images (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`) | Wrapped in a single-page PDF |
-| SVG (`.svg`) | Rasterized to canvas, then wrapped in PDF |
-| Plain text (`.txt`) | Rendered to paginated A4 PDF (Courier, 10pt) |
-
-### Signatures / Stamps
-
-| Format | Notes |
-|---|---|
-| PNG (`.png`) | Preferred — supports transparency |
-| WebP (`.webp`) | Supports transparency |
-| SVG (`.svg`) | Rasterized to PNG before placement |
-| JPG (`.jpg`, `.jpeg`) | Re-encoded to PNG for consistent export |
-
-### Output
-
-| Format | Notes |
-|---|---|
-| PDF (`.pdf`) | Flattened PDF, all annotations baked in as embedded images |
-
-## Keyboard Shortcuts
-
-| Key | Action |
-|---|---|
-| `V` | Select / Move tool |
-| `S` | Sign tool |
-| `T` | Stamp tool |
-| `Ctrl+Z` | Undo |
-| `Ctrl+Shift+Z` / `Ctrl+Y` | Redo |
-| `Delete` / `Backspace` | Delete selected annotation |
-| `←` / `→` | Previous / Next page |
-| `Ctrl+Scroll` | Zoom |
-
-## License
-
-TBD
+Image: `podman build -t signdesk .`

@@ -1,0 +1,22 @@
+# Podman Quadlet: copy to /etc/containers/systemd/
+[Unit]
+Description=SignDesk
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=ghcr.io/michaelwdombek/pdf-ssm:latest
+EnvironmentFile=/etc/signdesk/signdesk.env
+Volume=/etc/signdesk/agents.json:/etc/signdesk/agents.json:ro,Z
+Volume=signdesk-data:/data
+# Only the HTTPS proxy on this host may reach it
+PublishPort=127.0.0.1:3001:3001
+ReadOnly=true
+DropCapability=all
+NoNewPrivileges=true
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

@@ -1,39 +1,59 @@
-export interface Config {
-  port: number
-  host: string
-  sessionSecret: string
-  oidcIssuer: string | null
-  oidcClientId: string | null
-  oidcClientSecret: string | null
-  oidcRedirectUri: string | null
-  oidcPostLogoutUri: string
-  oidcScopes: string
-  storageRoot: string
-  maxFileSizeMb: number
-  trustProxy: boolean
-  devMode: boolean
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+
+export const RIGHTS = ['read', 'upload', 'edit', 'stamp', 'sign'] as const
+export type Right = (typeof RIGHTS)[number]
+
+export interface Agent {
+  name: string
+  keySha256: string
+  rights: Right[]
 }
 
-export function isOidcConfigured(config: Config): boolean {
-  return !!(config.oidcIssuer && config.oidcClientId && config.oidcClientSecret && config.oidcRedirectUri)
+function required(name: string): string {
+  const value = process.env[name]
+  if (!value) throw new Error(`${name} is required`)
+  return value
 }
 
-export function loadConfig(): Config {
-  const devMode = process.env.DEV_MODE === 'true'
+function loadAgents(path: string | undefined): Agent[] {
+  if (!path) return []
+  const agents = JSON.parse(readFileSync(path, 'utf-8')) as Agent[]
+  for (const agent of agents) {
+    if (!agent.name || !/^[0-9a-f]{64}$/.test(agent.keySha256)) {
+      throw new Error(`${path}: every agent needs a name and keySha256 (64 hex digits)`)
+    }
+    for (const right of agent.rights) {
+      if (!RIGHTS.includes(right)) throw new Error(`${path}: unknown right "${right}" for ${agent.name}`)
+    }
+  }
+  return agents
+}
 
+export const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex')
+
+export function loadConfig() {
   return {
-    port: parseInt(process.env.PORT ?? '3001', 10),
+    port: Number(process.env.PORT ?? 3001),
     host: process.env.HOST ?? '0.0.0.0',
-    sessionSecret: process.env.SESSION_SECRET ?? (devMode ? 'dev-session-secret-not-for-production!!' : ''),
-    oidcIssuer: process.env.OIDC_ISSUER ?? null,
-    oidcClientId: process.env.OIDC_CLIENT_ID ?? null,
-    oidcClientSecret: process.env.OIDC_CLIENT_SECRET ?? null,
-    oidcRedirectUri: process.env.OIDC_REDIRECT_URI ?? null,
-    oidcPostLogoutUri: process.env.OIDC_POST_LOGOUT_URI ?? '/',
-    oidcScopes: process.env.OIDC_SCOPES ?? 'openid profile email',
+    // Address of the proxy in front (comma-separated, networks allowed), for the client address in the login limit
+    trustProxy: process.env.TRUST_PROXY || false,
+    appPassword: required('APP_PASSWORD'),
+    sessionSecret: required('SESSION_SECRET'),
+    cookieSecure: process.env.COOKIE_SECURE !== 'false',
+    agents: loadAgents(process.env.AGENTS_FILE),
+    paperlessUrl: required('PAPERLESS_URL').replace(/\/+$/, ''),
+    paperlessToken: required('PAPERLESS_TOKEN'),
     storageRoot: process.env.STORAGE_ROOT ?? './data',
-    maxFileSizeMb: parseInt(process.env.MAX_FILE_SIZE_MB ?? '50', 10),
-    trustProxy: process.env.TRUST_PROXY !== 'false',
-    devMode,
+    staticRoot: process.env.STATIC_ROOT ?? null,
+    maxFileSizeMb: Number(process.env.MAX_FILE_SIZE_MB ?? 50),
+    // OpenAI-compatible endpoint, for example http://localhost:8080/v1. Empty: no translation, no amounts.
+    llmUrl: (process.env.LLM_URL ?? '').replace(/\/+$/, ''),
+    llmKey: process.env.LLM_API_KEY ?? '',
+    llmModel: process.env.LLM_MODEL ?? '',
+    ratesUrl: process.env.RATES_URL ?? 'https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml',
+    workerIntervalSeconds: Number(process.env.WORKER_INTERVAL_SECONDS ?? 20),
   }
 }
+
+export type Config = ReturnType<typeof loadConfig>
