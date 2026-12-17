@@ -178,6 +178,7 @@ export function DocumentPage({ id }: { id: number }) {
           {isForeign(doc) && (
             <details className="card" open={!!translation}>
               <summary>Übersetzung</summary>
+              {translation && <p className="muted">Automatisch übersetzt. Bei Zahlen und Namen gilt das Original.</p>}
               <p className="text">{translation ?? (processed ? 'Die Übersetzung hat nicht geklappt.' : 'Die Übersetzung folgt, sobald der Übersetzungsdienst läuft.')}</p>
             </details>
           )}
