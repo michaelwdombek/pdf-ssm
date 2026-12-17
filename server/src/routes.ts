@@ -44,12 +44,13 @@ export function registerRoutes(app: FastifyInstance, config: Config, paperless: 
   // --- Documents ---
   app.get<{ Querystring: Record<string, string | undefined> }>('/api/documents', async request => {
     allow(request, 'read')
-    const { q, type, account, replaced, page } = request.query
+    const { q, type, account, replaced, done, page } = request.query
     return paperless.list({
       q,
       type: type ? docType(type) : undefined,
       account: account || undefined,
       replaced: replaced === 'true',
+      done: done === 'true',
       page: Math.max(1, Math.trunc(Number(page)) || 1),
     })
   })
@@ -153,6 +154,20 @@ export function registerRoutes(app: FastifyInstance, config: Config, paperless: 
     if (Object.keys(fields).length) await paperless.setFields(id, fields)
     if (account !== undefined && account !== before.account) await paperless.setAccount(id, account)
     await paperless.note(id, `Geändert von ${actor.label}. ${changes.join(', ')}`)
+    return paperless.get(id)
+  })
+
+  app.post<{ Body: { done?: unknown } }>('/api/documents/:id/done', async request => {
+    const actor = allow(request, 'edit')
+    // Done documents are deleted later, so a person has to decide that
+    if (request.actor!.agent) throw new UserError(403, 'Only people can mark documents as done.')
+    const id = idOf(request)
+    const done = request.body?.done
+    if (typeof done !== 'boolean') throw new UserError(400, 'done must be true or false.')
+    if ((await paperless.get(id)).done !== done) {
+      await paperless.setDone(id, done)
+      await paperless.note(id, `${done ? 'Erledigt' : 'Wieder geöffnet'} von ${actor.label}`)
+    }
     return paperless.get(id)
   })
 

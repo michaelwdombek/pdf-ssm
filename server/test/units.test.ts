@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { PDFDocument, degrees } from 'pdf-lib'
 import { merge, split, stamp } from '../src/pdf.js'
-import { isDate, moneyFields } from '../src/rates.js'
+import { isDate, moneyFields, searchedAmount } from '../src/rates.js'
 import { amountInText, detectLanguage, parts } from '../src/worker.js'
 import type { Config } from '../src/config.js'
 
@@ -52,6 +52,16 @@ test('language', () => {
   assert.equal(detectLanguage('Bitte überweisen Sie den Betrag innerhalb von 14 Tagen auf unser Konto.'), 'deu')
   assert.equal(detectLanguage('Please pay the total amount within 30 days. Thank you for your business. '.repeat(3)), 'eng')
   assert.equal(detectLanguage('Bitte neue Druckerpatronen bestellen'), 'und')
+})
+
+test('amounts typed into the search', () => {
+  const cases: [string, number, boolean][] = [
+    ['135€', 135, true], ['135 €', 135, true], ['€ 135', 135, true], ['ca. 135 EUR', 135, true], ['135', 135, false],
+    ['135,5', 135.5, false], ['1.234,50 €', 1234.5, true], ['1,234.50', 1234.5, false], ['1.234', 1234, false],
+    ['12.345.678', 12345678, false],
+  ]
+  for (const [typed, amount, certain] of cases) assert.deepEqual(searchedAmount(typed), { amount, certain }, typed)
+  for (const typed of ['', 'Firma 135', '2026-0410', '0 €', 'EUR', '17.02.2026 bis']) assert.equal(searchedAmount(typed), undefined, typed)
 })
 
 test('EUR value from the ECB answer', async context => {

@@ -90,12 +90,23 @@ export function DocumentPage({ id }: { id: number }) {
       <p><a href="#">← Alle Dokumente</a></p>
       <h1>{doc.title}</h1>
       {doc.replaced && <p className="notice">Dieses Dokument wurde durch ein anderes ersetzt, siehe Verlauf.</p>}
+      {doc.done && <p className="notice">Dieses Dokument ist erledigt{doc.deleteOn && ` und wird am ${formatDate(doc.deleteOn)} automatisch gelöscht`}.</p>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="actions">
         <a className="button primary" href={`#/${id}/stempeln`}>Stempeln und unterschreiben</a>
         <a className="button" href={`/api/documents/${id}/file?download=1`}>Herunterladen</a>
         <button onClick={() => setMode(mode === 'edit' ? 'view' : 'edit')}>Angaben ändern</button>
         {(doc.pages ?? 0) > 1 && <button onClick={() => { setStarts([]); setVersion(undefined); setMode(mode === 'split' ? 'view' : 'split') }}>Aufteilen</button>}
+        <button
+          disabled={busy}
+          onClick={() => void run(async () => {
+            const changed = await api<DocDetail>('POST', `/documents/${id}/done`, { done: !doc.done })
+            if (changed.done) location.hash = ''
+            else setDoc(changed)
+          })}
+        >
+          {doc.done ? 'Wieder öffnen' : 'Erledigt'}
+        </button>
       </div>
 
       {mode === 'edit' && (

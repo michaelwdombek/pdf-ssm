@@ -123,6 +123,7 @@ export function detectLanguage(text: string): string {
 export class Worker {
   private tries = new Map<number, number>()
   private timer?: NodeJS.Timeout
+  private cleanupTimer?: NodeJS.Timeout
   private stopped = false
 
   constructor(
@@ -132,6 +133,15 @@ export class Worker {
   ) {}
 
   start(): void {
+    const cleanup = async () => {
+      try {
+        for (const id of await this.paperless.deleteDone()) this.log.info(`Document ${id} was done long enough, deleted`)
+      } catch (error) {
+        this.log.warn(`Deleting done documents failed, next try in an hour: ${String(error)}`)
+      }
+      if (!this.stopped) this.cleanupTimer = setTimeout(cleanup, 60 * 60 * 1000)
+    }
+    void cleanup()
     if (!this.config.llmUrl) {
       this.log.warn('LLM_URL is not set: no translation, no amounts')
       return
@@ -152,6 +162,7 @@ export class Worker {
   stop(): void {
     this.stopped = true
     clearTimeout(this.timer)
+    clearTimeout(this.cleanupTimer)
   }
 
   async run(): Promise<void> {

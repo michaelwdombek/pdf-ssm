@@ -32,6 +32,13 @@ function loadAgents(path: string | undefined): Agent[] {
 
 export const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex')
 
+function days(name: string, fallback: number): number {
+  const value = Number(process.env[name] || fallback)
+  // Documents are deleted by this number, so a typo must not count as 0
+  if (!Number.isInteger(value) || value < 1) throw new Error(`${name} must be a whole number of days, 1 or more`)
+  return value
+}
+
 export function loadConfig() {
   return {
     port: Number(process.env.PORT ?? 3001),
@@ -52,6 +59,8 @@ export function loadConfig() {
     llmKey: process.env.LLM_API_KEY ?? '',
     llmModel: process.env.LLM_MODEL ?? '',
     ratesUrl: process.env.RATES_URL ?? 'https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml',
+    // Documents marked as done go to the trash of Paperless after this time
+    doneDeleteDays: days('DONE_DELETE_DAYS', 60),
     workerIntervalSeconds: Number(process.env.WORKER_INTERVAL_SECONDS ?? 20),
   }
 }

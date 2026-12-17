@@ -1,5 +1,6 @@
 import type { Config } from './config.js'
 import { UserError } from './errors.js'
+import { DAY, isDate, iso, searchedAmount } from './rates.js'
 
 export type DocType = 'invoice' | 'other'
 
@@ -13,12 +14,16 @@ const FIELDS = {
   rate: ['Kurs', 'float'],
   rateDate: ['Kursdatum', 'date'],
   processed: ['Verarbeitet', 'string'],
+  done: ['Erledigt am', 'date'],
 } as const
 export type FieldName = keyof typeof FIELDS
 export type Fields = Partial<Record<FieldName, string | number | null>>
 
 const REPLACED_TAG = 'Ersetzt'
+const DONE_TAG = 'Erledigt'
 const ACCOUNT_PREFIX = 'Konto: '
+/** Searching for 135 € finds amounts from 121.50 to 148.50: rates and card fees are never exact. */
+const AMOUNT_TOLERANCE = 0.1
 
 interface Named {
   id: number
@@ -46,6 +51,9 @@ export interface Doc {
   pages: number | null
   account: string | null
   replaced: boolean
+  done: boolean
+  /** Day of the automatic deletion, only for documents that are done */
+  deleteOn: string | null
   fields: Fields
 }
 
@@ -61,6 +69,7 @@ export interface ListOptions {
   /** Account name, or "none" for documents without one */
   account?: string
   replaced?: boolean
+  done?: boolean
   page: number
 }
 
@@ -68,6 +77,7 @@ export class Paperless {
   private types = {} as Record<DocType, number>
   private fieldIds = {} as Record<FieldName, number>
   private replacedTag = 0
+  private doneTag = 0
   private locks = new Map<string, Promise<unknown>>()
 
   constructor(private config: Config) {}
@@ -120,6 +130,7 @@ export class Paperless {
       this.fieldIds[key as FieldName] = await this.ensure('custom_fields', name, { data_type })
     }
     this.replacedTag = await this.ensure('tags', REPLACED_TAG, { matching_algorithm: 0 })
+    this.doneTag = await this.ensure('tags', DONE_TAG, { matching_algorithm: 0 })
   }
 
   private async accountTags(): Promise<Named[]> {
@@ -137,6 +148,7 @@ export class Paperless {
       if (found) fields[key as FieldName] = found.value
     }
     const account = accounts.find(tag => raw.tags.includes(tag.id))
+    const done = raw.tags.includes(this.doneTag)
     return {
       id: raw.id,
       title: raw.title,
@@ -146,15 +158,18 @@ export class Paperless {
       pages: raw.page_count,
       account: account ? account.name.slice(ACCOUNT_PREFIX.length) : null,
       replaced: raw.tags.includes(this.replacedTag),
+      done,
+      deleteOn: done && fields.done ? iso(Date.parse(String(fields.done)) + this.config.doneDeleteDays * DAY) : null,
       fields,
     }
   }
 
-  async list(options: ListOptions): Promise<{ documents: Doc[]; more: boolean }> {
+  async list(options: ListOptions): Promise<{ documents: Doc[]; more: boolean; amounts?: { from: number; to: number } }> {
     const accounts = await this.accountTags()
     const params = new URLSearchParams({ ordering: '-added', page_size: '50', page: String(options.page) })
     if (options.type) params.set('document_type__id', String(this.types[options.type]))
     const without = options.replaced ? [] : [this.replacedTag]
+    if (!options.done) without.push(this.doneTag)
     if (options.account === 'none') without.push(...accounts.map(tag => tag.id))
     else if (options.account) {
       const tag = accounts.find(item => item.name === ACCOUNT_PREFIX + options.account)
@@ -173,16 +188,40 @@ export class Paperless {
       const result = await query({})
       return { documents: result.results.map(raw => this.convert(raw, accounts)), more: result.next !== null }
     }
-    // Paperless searches title and text; the translation is a field and needs its own query.
-    const results = await Promise.all([
-      query({ text: q }),
-      query({ custom_field_query: JSON.stringify([FIELDS.translation[0], 'icontains', q]) }),
+    // With several queries, one can have fewer pages than the others. Paperless answers 404 after the last one.
+    const part = (extra: Record<string, string>) =>
+      query(extra).catch(error => {
+        if (options.page > 1 && error instanceof UserError && error.statusCode === 404) return { next: null, results: [] }
+        throw error
+      })
+    const wanted = searchedAmount(q)
+    const cents = (amount: number) => Math.round(amount * 100) / 100
+    const amounts = wanted && {
+      from: cents(wanted.amount * (1 - AMOUNT_TOLERANCE)),
+      to: cents(wanted.amount * (1 + AMOUNT_TOLERANCE)),
+    }
+    const [near, ...words] = await Promise.all([
+      amounts
+        ? part({ custom_field_query: JSON.stringify([FIELDS.eur[0], 'range', [amounts.from, amounts.to]]) })
+        : { next: null, results: [] },
+      // Paperless searches title and text; the translation is a field and needs its own query.
+      // A number without € can also be an invoice number.
+      ...(wanted?.certain
+        ? []
+        : [part({ text: q }), part({ custom_field_query: JSON.stringify([FIELDS.translation[0], 'icontains', q]) })]),
     ])
-    const found = new Map<number, RawDocument>()
-    for (const raw of results.flatMap(result => result.results)) found.set(raw.id, raw)
+    const distance = (doc: Doc) => Math.abs(Number(String(doc.fields.eur).slice(3)) - wanted!.amount)
+    const found = new Map<number, Doc>()
+    for (const doc of near.results.map(raw => this.convert(raw, accounts)).sort((a, b) => distance(a) - distance(b))) {
+      found.set(doc.id, doc)
+    }
+    for (const raw of words.flatMap(result => result.results)) {
+      if (!found.has(raw.id)) found.set(raw.id, this.convert(raw, accounts))
+    }
     return {
-      documents: [...found.values()].map(raw => this.convert(raw, accounts)),
-      more: results.some(result => result.next !== null),
+      documents: [...found.values()],
+      more: [near, ...words].some(result => result.next !== null),
+      ...(amounts && { amounts }),
     }
   }
 
@@ -255,7 +294,7 @@ export class Paperless {
         state: 'failed',
         document: related,
         message: /duplicate/i.test(raw)
-          ? 'Dieses Dokument ist schon vorhanden.'
+          ? 'Dieses Dokument ist schon vorhanden, vielleicht bei den erledigten.'
           : 'Die Datei konnte nicht verarbeitet werden.',
       }
     }
@@ -335,6 +374,40 @@ export class Paperless {
 
   async markReplaced(ids: number[]): Promise<void> {
     for (const id of ids) await this.changeTags(id, [this.replacedTag], [])
+  }
+
+  /** Tag and date in one step, so there is never one without the other. */
+  async setDone(id: number, done: boolean): Promise<void> {
+    await this.change(id, raw => {
+      const tags = raw.tags.filter(tag => tag !== this.doneTag)
+      const custom_fields = raw.custom_fields.filter(field => field.field !== this.fieldIds.done)
+      if (!done) return { tags, custom_fields }
+      return {
+        tags: [...tags, this.doneTag],
+        custom_fields: [...custom_fields, { field: this.fieldIds.done, value: iso(Date.now()) }],
+      }
+    })
+  }
+
+  /** Moves documents that have been done for long enough to the trash of Paperless. Returns their ids. */
+  async deleteDone(): Promise<number[]> {
+    const last = iso(Date.now() - this.config.doneDeleteDays * DAY)
+    const params = new URLSearchParams({
+      page_size: '100',
+      tags__id__all: String(this.doneTag),
+      custom_field_query: JSON.stringify([FIELDS.done[0], 'lte', last]),
+    })
+    const deleted: number[] = []
+    for (const { id } of (await this.json<{ results: RawDocument[] }>('GET', `documents/?${params}`)).results) {
+      await this.locked(`data ${id}`, async () => {
+        // Somebody may have opened it again in the meantime
+        const doc = this.convert(await this.json<RawDocument>('GET', `documents/${id}/`), [])
+        if (!doc.done || !isDate(doc.fields.done) || doc.fields.done > last) return
+        await this.request('DELETE', `documents/${id}/`)
+        deleted.push(id)
+      })
+    }
+    return deleted
   }
 
   async unprocessed(): Promise<{ doc: Doc; text: string }[]> {

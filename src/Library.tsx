@@ -3,6 +3,11 @@ import { api, formatDate, formatMoney, isForeign, languageName, message, upload,
 
 const ACCEPT = 'application/pdf,image/jpeg,image/png,image/tiff,image/webp'
 
+interface Amounts {
+  from: number
+  to: number
+}
+
 interface Job {
   id: number
   name: string
@@ -51,9 +56,11 @@ export function Library() {
   const [type, setType] = useState<DocType | ''>('')
   const [account, setAccount] = useState('')
   const [replaced, setReplaced] = useState(false)
+  const [done, setDone] = useState(false)
   const [accounts, setAccounts] = useState<string[]>([])
   const [documents, setDocuments] = useState<Doc[]>()
   const [more, setMore] = useState(false)
+  const [amounts, setAmounts] = useState<Amounts>()
   const [page, setPage] = useState(1)
   const [jobs, setJobs] = useState<Job[]>([])
   const [selected, setSelected] = useState<Doc[]>([])
@@ -64,9 +71,9 @@ export function Library() {
   const load = useCallback(
     async (wanted: number) => {
       const request = ++latest.current
-      const params = new URLSearchParams({ q, type, account, replaced: String(replaced), page: String(wanted) })
+      const params = new URLSearchParams({ q, type, account, replaced: String(replaced), done: String(done), page: String(wanted) })
       try {
-        const result = await api<{ documents: Doc[]; more: boolean }>('GET', `/documents?${params}`)
+        const result = await api<{ documents: Doc[]; more: boolean; amounts?: Amounts }>('GET', `/documents?${params}`)
         if (request !== latest.current) return
         setDocuments(old => {
           if (wanted === 1 || !old) return result.documents
@@ -74,13 +81,14 @@ export function Library() {
           return [...old, ...result.documents.filter(doc => !known.has(doc.id))]
         })
         setMore(result.more)
+        setAmounts(result.amounts)
         setPage(wanted)
         setError('')
       } catch (problem) {
         if (request === latest.current) setError(message(problem))
       }
     },
-    [q, type, account, replaced],
+    [q, type, account, replaced, done],
   )
 
   useEffect(() => {
@@ -128,6 +136,18 @@ export function Library() {
     }
   }
 
+  async function finishSelected() {
+    setBusy(true)
+    try {
+      for (const doc of selected) await api('POST', `/documents/${doc.id}/done`, { done: true })
+      setSelected([])
+    } catch (problem) {
+      setError(message(problem))
+    }
+    setBusy(false)
+    void load(1)
+  }
+
   return (
     <>
       <section className="uploads">
@@ -145,7 +165,7 @@ export function Library() {
       )}
 
       <section className="filters">
-        <input type="search" placeholder="Suchen: Name, Firma, Wort aus dem Dokument" aria-label="Suchen" value={q} onChange={event => setQ(event.target.value)} />
+        <input type="search" placeholder="Suchen: Name, Firma, Wort oder Betrag wie 135 €" aria-label="Suchen" value={q} onChange={event => setQ(event.target.value)} />
         <select aria-label="Art" value={type} onChange={event => setType(event.target.value as DocType | '')}>
           <option value="">Alle Arten</option>
           <option value="invoice">Rechnungen</option>
@@ -160,9 +180,19 @@ export function Library() {
           <input type="checkbox" checked={replaced} onChange={event => setReplaced(event.target.checked)} />
           Ersetzte anzeigen
         </label>
+        <label className="check">
+          <input type="checkbox" checked={done} onChange={event => setDone(event.target.checked)} />
+          Erledigte anzeigen
+        </label>
       </section>
 
       {error && <p className="error" role="alert">{error}</p>}
+      {amounts && (
+        <p className="muted">
+          Beträge von {formatMoney(`EUR${amounts.from}`)} bis {formatMoney(`EUR${amounts.to}`)}, umgerechnet in Euro.
+          {!q.match(/€|eur/i) && ' Danach Dokumente, in denen die Zahl vorkommt.'}
+        </p>
+      )}
       {documents?.length === 0 && <p className="empty">{q || type || account ? 'Nichts gefunden.' : 'Noch keine Dokumente.'}</p>}
       <ul className="documents">
         {documents?.map(doc => {
@@ -195,6 +225,7 @@ export function Library() {
                     {doc.account && <span className="badge">{doc.account}</span>}
                     {isForeign(doc) && <span className="badge">{languageName(doc.fields.language) || 'Fremdsprache'}</span>}
                     {doc.replaced && <span className="badge">Ersetzt</span>}
+                    {doc.done && <span className="badge">Erledigt</span>}
                   </span>
                 </span>
               </a>
@@ -210,6 +241,7 @@ export function Library() {
           <button className="primary" disabled={selected.length < 2 || busy} onClick={() => void mergeSelected()}>
             {busy ? 'Einen Moment …' : 'Zusammenfügen'}
           </button>
+          <button disabled={busy} onClick={() => void finishSelected()}>Erledigt</button>
           <button onClick={() => setSelected([])}>Auswahl aufheben</button>
         </div>
       )}

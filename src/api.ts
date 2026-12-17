@@ -9,6 +9,8 @@ export interface Doc {
   pages: number | null
   account: string | null
   replaced: boolean
+  done: boolean
+  deleteOn: string | null
   fields: {
     origin?: string
     language?: string

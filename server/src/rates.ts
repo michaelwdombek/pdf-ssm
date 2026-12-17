@@ -1,9 +1,9 @@
 import type { Config } from './config.js'
 import type { Fields } from './paperless.js'
 
-const DAY = 24 * 60 * 60 * 1000
+export const DAY = 24 * 60 * 60 * 1000
 const REFRESH = DAY / 4
-const iso = (time: number) => new Date(time).toISOString().slice(0, 10)
+export const iso = (time: number) => new Date(time).toISOString().slice(0, 10)
 
 export const isDate = (value: unknown): value is string =>
   typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && iso(Date.parse(value) || 0) === value
@@ -39,6 +39,17 @@ export async function rateFor(config: Config, currency: string, date: string): P
     return rate > 0 ? { date: day, rate } : null
   }
   return null
+}
+
+/** What someone typed into the search: "135 €", "1.234,50", "ca. 135 EUR". undefined: not an amount. */
+export function searchedAmount(text: string): { amount: number; certain: boolean } | undefined {
+  const [, before, number, after] = /^(?:ca\.?|~)?\s*(€|eur)?\s*(\d[\d.,]*)\s*(€|eur|euro)?$/i.exec(text.trim()) ?? []
+  if (!number) return undefined
+  // One or two digits after the last separator are cents, everything else separates thousands
+  const cents = /[.,](\d{1,2})$/.exec(number)?.[1] ?? ''
+  const whole = (cents ? number.slice(0, -cents.length) : number).replace(/\D/g, '')
+  const amount = Number(`${whole}.${cents || 0}`)
+  return amount > 0 && amount < 1e9 ? { amount, certain: Boolean(before || after) } : undefined
 }
 
 export const money = (currency: string, amount: number) => `${currency}${amount.toFixed(2)}`

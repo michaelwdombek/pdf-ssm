@@ -4,9 +4,11 @@ A very simple page (in German) for the documents of a small team, with
 [Paperless-ngx](https://docs.paperless-ngx.com/) hidden behind it.
 
 - Two big buttons: upload an invoice or anything else (PDF, JPEG, PNG, TIFF, WebP)
-- Library with search in names, recognised text and translations
+- Library with search in names, recognised text and translations, and for rough amounts: `135 €` finds
+  everything from 121.50 € to 148.50 €
 - Put stamps, signatures, dates and remarks on a page; the original file is always kept
 - Merge and split documents, assign them to accounts, download them
+- Mark documents as done: they disappear from the list and are deleted after 60 days
 - Foreign documents are translated into German, invoice amounts are recognised and converted to
   euros with the ECB rate of the invoice date
 - API for AI agents, with a key and rights for each agent
@@ -34,11 +36,15 @@ Personal signatures stay in the browser.
 | Account | Tag `Konto: <name>` |
 | Stamped document | New version, the original stays |
 | Merged or split | New documents, the old ones get the tag `Ersetzt` and are hidden |
+| Done | Tag `Erledigt` and field `Erledigt am` |
 | History | Notes |
 | Language, translation, amount, rate | Custom fields |
 
-Types, tags and fields are created at the first start. Documents cannot be deleted in SignDesk, only
-in Paperless.
+Types, tags and fields are created at the first start. Only documents that
+a person marked as done are deleted, `DONE_DELETE_DAYS` (60) days later. Until then they can be opened
+again. They go to the trash of Paperless, which keeps them for another 30 days
+(`PAPERLESS_EMPTY_TRASH_DELAY`). Agents cannot mark documents as done. So SignDesk is not an archive:
+download what you have to keep.
 
 The worker handles new documents one after the other. If the model is offline, they wait. An amount
 is only taken over if it is in the text of the document, but it can still be the wrong one: people
@@ -82,12 +88,13 @@ Every request needs `Authorization: Bearer <key>`. Changes also need `X-On-Behal
 
 | Request | Purpose |
 |---|---|
-| `GET /api/documents?q=&type=invoice\|other&account=&page=` | Search, `account=none`: without account |
+| `GET /api/documents?q=&type=invoice\|other&account=&page=` | Search, `account=none`: without account. `q=135 €` finds amounts of 135 € ± 10 % |
 | `POST /api/documents` | Upload, multipart: `type`, `title` (optional), then `file`; returns `task` |
 | `GET /api/tasks/:task` | `working`, `done` (with `document`) or `failed` (with `message`) |
 | `GET /api/documents/:id` | Details, text, translation, history |
 | `GET /api/documents/:id/file` | Current PDF; `/original` for the uploaded file |
 | `PATCH /api/documents/:id` | `title`, `type`, `date`, `account`, `amount` with `currency` |
+| `POST /api/documents/:id/done` | `{"done": true}` or `false`, only for people |
 | `POST /api/documents/merge` | `{"documents": [1, 2], "title": "..."}` |
 | `POST /api/documents/:id/split` | `{"starts": [3]}`: the second part starts at page 3 |
 | `POST /api/documents/:id/stamp` | `{"items": [...]}`, see below |
