@@ -31,7 +31,7 @@ function Page({ pdf, number, children }: { pdf: pdfjs.PDFDocumentProxy; number: 
       const target = canvas.current!
       target.width = Math.round(viewport.width)
       target.height = Math.round(viewport.height)
-      task = page.render({ canvasContext: target.getContext('2d')!, viewport })
+      task = page.render({ canvas: target, viewport })
       await task.promise.catch(() => undefined)
     })()
     return () => {
@@ -54,7 +54,7 @@ export function Pages({ url, overlay, between }: { url: string; overlay?: (page:
 
   useEffect(() => {
     setFailed(false)
-    const task = pdfjs.getDocument({ url, isEvalSupported: false })
+    const task = pdfjs.getDocument({ url })
     task.promise.then(setPdf, error => error?.name !== 'AbortException' && setFailed(true))
     return () => {
       setPdf(undefined)

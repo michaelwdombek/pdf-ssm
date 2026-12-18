@@ -112,7 +112,7 @@ Positions and sizes are fractions of the page as displayed, from the top left co
 
 ## Development
 
-Needs Node 22 and a Paperless for testing. Never test with real documents.
+Needs Node 26 and a Paperless for testing. Never test with real documents.
 
 ```bash
 cd server && npm ci && npm test
