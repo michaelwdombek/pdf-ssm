@@ -21,7 +21,7 @@
     "pdf-lib": "^1.17.1"
   },
   "devDependencies": {
-    "@types/node": "^22.15.3",
+    "@types/node": "^26.6.12",
     "tsx": "^4.19.4",
     "typescript": "^5.8.3"
   }
