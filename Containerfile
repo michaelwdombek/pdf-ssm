@@ -1,4 +1,4 @@
-FROM docker.io/library/node:22-alpine AS web
+FROM docker.io/library/node:26-alpine AS web
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci
@@ -6,7 +6,7 @@ COPY index.html vite.config.ts tsconfig*.json ./
 COPY src src
 RUN npm run build
 
-FROM docker.io/library/node:22-alpine AS server
+FROM docker.io/library/node:26-alpine AS server
 WORKDIR /app
 COPY server/package*.json ./
 RUN npm ci
@@ -14,7 +14,7 @@ COPY server/tsconfig.json ./
 COPY server/src src
 RUN npm run build && npm prune --omit=dev
 
-FROM docker.io/library/node:22-alpine
+FROM docker.io/library/node:26-alpine
 WORKDIR /app
 ENV NODE_ENV=production STATIC_ROOT=/app/web STORAGE_ROOT=/data
 COPY --from=server /app/package.json ./
