@@ -2,7 +2,7 @@
 // processed them: amounts, made-up exchange rates, languages and German translations.
 // Needs the SignDesk API on port 3001 (it creates the custom fields) and server/node_modules.
 // Usage, from the repository root: node dev/seed.mjs
-// Documents whose title already exists are skipped, so it can run again.
+// Resume interrupted uploads only for a unique title with our SignDesk origin.
 // Japanese and Chinese invoices need a CJK font: CJK_FONT=/path/to/font.ttf (TTF or OTF, no TTC).
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -116,6 +116,22 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const paperless = async (path, init = {}) =>
   check(await fetch(`${PAPERLESS}/api/${path}`, { ...init, headers: { Authorization: ADMIN, ...init.headers } }))
 
+async function upload(item, cookie) {
+  const form = new FormData()
+  form.set('type', item.type)
+  form.set('title', item.title)
+  form.set('file', new Blob([await pdf(item.lines, item.cjk)], { type: 'application/pdf' }), `${item.title}.pdf`)
+  const { task } = await check(await fetch(`${SIGNDESK}/api/documents`, { method: 'POST', headers: { cookie }, body: form }))
+  let state
+  for (let i = 0; i < 100; i++) {
+    state = await check(await fetch(`${SIGNDESK}/api/tasks/${task}`, { headers: { cookie } }))
+    if (state.state !== 'working') break
+    await sleep(2000)
+  }
+  if (!state.document) throw new Error(`${item.title}: ${JSON.stringify(state)}`)
+  return state.document
+}
+
 async function main() {
   const password = readFileSync(ENV_FILE, 'utf-8').match(/^APP_PASSWORD=(.*)$/m)?.[1]
   if (!password) throw new Error('APP_PASSWORD is missing in server/dev.env. Run dev/setup.sh first.')
@@ -141,42 +157,44 @@ async function main() {
       continue
     }
     const existing = await paperless(`documents/?title__iexact=${encodeURIComponent(item.title)}&page_size=1`)
-    if (existing.count) {
+    if (existing.count > 1) {
+      console.log(`skipped  ${item.title}: multiple matches`)
+      continue
+    }
+
+    const id = existing.count ? existing.results[0].id : await upload(item, cookie)
+    const doc = await check(await fetch(`${SIGNDESK}/api/documents/${id}`, { headers: { cookie } }))
+    if (doc.title !== item.title || doc.fields.origin !== 'Hochgeladen von Testdaten') {
+      console.log(`skipped  ${item.title}: unrelated document`)
+      continue
+    }
+
+    const missing = Object.entries(item.fields).filter(([key]) => doc.fields[key] == null)
+    const needsAccount = item.account && !doc.account
+    if (!missing.length && !needsAccount) {
       console.log(`exists   ${item.title}`)
       continue
     }
 
-    const form = new FormData()
-    form.set('type', item.type)
-    form.set('title', item.title)
-    form.set('file', new Blob([await pdf(item.lines, item.cjk)], { type: 'application/pdf' }), `${item.title}.pdf`)
-    const { task } = await check(await fetch(`${SIGNDESK}/api/documents`, { method: 'POST', headers: { cookie }, body: form }))
-    let state
-    for (let i = 0; i < 100; i++) {
-      state = await check(await fetch(`${SIGNDESK}/api/tasks/${task}`, { headers: { cookie } }))
-      if (state.state !== 'working') break
-      await sleep(2000)
+    // The date and processed flag are written together. Preserve later edits on retries.
+    if (missing.length) {
+      const raw = await paperless(`documents/${id}/`)
+      const set = missing.map(([key, value]) => ({ field: fieldIds[key], value }))
+      await paperless(`documents/${id}/`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          created: doc.fields.processed == null ? item.date : undefined,
+          custom_fields: [...raw.custom_fields.filter(old => !set.some(s => s.field === old.field)), ...set],
+        }),
+      })
     }
-    if (!state.document) throw new Error(`${item.title}: ${JSON.stringify(state)}`)
-    const id = state.document
-
-    // Set directly in Paperless, as the worker would
-    const raw = await paperless(`documents/${id}/`)
-    const set = Object.entries(item.fields).map(([key, value]) => ({ field: fieldIds[key], value }))
-    await paperless(`documents/${id}/`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        created: item.date,
-        custom_fields: [...raw.custom_fields.filter(old => !set.some(s => s.field === old.field)), ...set],
-      }),
-    })
-    if (item.account) {
+    if (needsAccount) {
       await check(await fetch(`${SIGNDESK}/api/documents/${id}`, {
         method: 'PATCH', headers: { cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ account: item.account }),
       }))
     }
-    console.log(`added    #${id} ${item.title}`)
+    console.log(`${existing.count ? 'resumed' : 'added'}    #${id} ${item.title}`)
   }
 }
 

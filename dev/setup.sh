@@ -15,9 +15,14 @@ if [ -e "$ENV_FILE" ] && [ "${1:-}" != --force ]; then
   exit 1
 fi
 
-# Reads JSON from stdin and prints the value of a JavaScript expression on it (d)
+# Read one required property from a JSON response.
 json() {
-  node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{const d=JSON.parse(s);console.log(eval(process.argv[1]))})' "$1"
+  node -e '
+    const key = process.argv[1]
+    const value = JSON.parse(require("node:fs").readFileSync(0, "utf8"))[key]
+    if (value == null || value === "") throw new Error("Missing property " + key)
+    console.log(value)
+  ' "$1"
 }
 
 printf 'Waiting for Paperless at %s ' "$PAPERLESS"
@@ -34,7 +39,7 @@ until curl -fsS -o /dev/null -u "$ADMIN" "$PAPERLESS/api/" 2>/dev/null; do
 done
 echo ' ready'
 
-count=$(curl -fsS -u "$ADMIN" "$PAPERLESS/api/users/?username__iexact=$USER_NAME" | json 'd.count')
+count=$(curl -fsS -u "$ADMIN" "$PAPERLESS/api/users/?username__iexact=$USER_NAME" | json count)
 if [ "$count" = 0 ]; then
   # The rights that production needs, see deploy/signdesk.env.example
   curl -fsS -o /dev/null -u "$ADMIN" -H 'Content-Type: application/json' \
@@ -57,13 +62,16 @@ else
 fi
 
 token=$(curl -fsS --data-urlencode "username=$USER_NAME" --data-urlencode "password=$USER_PASSWORD" \
-  "$PAPERLESS/api/token/" | json 'd.token')
+  "$PAPERLESS/api/token/" | json token)
 
+secret=$(openssl rand -hex 32)
 umask 077
-cat > "$ENV_FILE" <<EOF
+tmp=$(mktemp "$ENV_FILE.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+cat > "$tmp" <<EOF
 # Written by dev/setup.sh for the Paperless from dev/compose.yaml
 APP_PASSWORD=$APP_PASSWORD
-SESSION_SECRET=$(openssl rand -hex 32)
+SESSION_SECRET=$secret
 COOKIE_SECURE=false
 PAPERLESS_URL=$PAPERLESS
 PAPERLESS_TOKEN=$token
@@ -71,12 +79,13 @@ LLM_URL=
 LLM_API_KEY=
 LLM_MODEL=
 EOF
+mv "$tmp" "$ENV_FILE"
 
 cat <<EOF
 Wrote $ENV_FILE
 
 Next:
-  cd server && set -a && . ./dev.env && set +a && npm run dev   # API on port 3001
+  cd "$(dirname "$ENV_FILE")" && set -a && . ./dev.env && set +a && npm run dev   # API on port 3001
   npm run dev                                                   # UI, from the repository root
 
 SignDesk:  http://localhost:5173  password: $APP_PASSWORD
