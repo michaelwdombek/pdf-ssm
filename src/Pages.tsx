@@ -1,8 +1,6 @@
-import * as pdfjs from 'pdfjs-dist'
+import type * as pdfjs from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-
-pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 
 function Page({ pdf, number, children }: { pdf: pdfjs.PDFDocumentProxy; number: number; children?: ReactNode }) {
   const box = useRef<HTMLDivElement>(null)
@@ -54,11 +52,23 @@ export function Pages({ url, overlay, between }: { url: string; overlay?: (page:
 
   useEffect(() => {
     setFailed(false)
-    const task = pdfjs.getDocument({ url })
-    task.promise.then(setPdf, error => error?.name !== 'AbortException' && setFailed(true))
+    let cancelled = false
+    let task: pdfjs.PDFDocumentLoadingTask | undefined
+    async function load() {
+      const { getDocument, GlobalWorkerOptions } = await import('pdfjs-dist')
+      if (cancelled) return
+      GlobalWorkerOptions.workerSrc = workerUrl
+      task = getDocument({ url })
+      const document = await task.promise
+      if (!cancelled) setPdf(document)
+    }
+    load().catch(() => {
+      if (!cancelled) setFailed(true)
+    })
     return () => {
+      cancelled = true
       setPdf(undefined)
-      void task.destroy()
+      void task?.destroy()
     }
   }, [url])
 

@@ -112,13 +112,29 @@ Positions and sizes are fractions of the page as displayed, from the top left co
 
 ## Development
 
-Needs Node 26 and a Paperless for testing. Never test with real documents.
+Use Node 26 (`nvm install` and `nvm use` read `.nvmrc`). Run these commands
+from the repository root on the machine that will run SignDesk. Vite uses
+native dependencies, so reinstall after switching platforms, including
+between Alpine and Debian. Keep optional dependencies enabled.
 
 ```bash
-cd server && npm ci && npm test
-set -a; . ./dev.env; set +a        # see deploy/signdesk.env.example, with COOKIE_SECURE=false
-npm run dev                        # API on port 3001
-cd .. && npm ci && npm run dev     # page on http://localhost:5173
+npm ci --include=optional
+npm --prefix server ci --include=optional
+npm run check  # build the UI and API, then run server tests
+```
+
+To run the app, configure `server/dev.env` from `deploy/signdesk.env.example`
+with a test Paperless instance and `COOKIE_SECURE=false` for local HTTP.
+Never test with real documents.
+
+```bash
+# Terminal 1, from the repository root
+cd server
+set -a; . ./dev.env; set +a
+npm run dev  # API on port 3001
+
+# Terminal 2, from the repository root
+npm run dev  # http://localhost:5173
 ```
 
 Image: `podman build -t signdesk .`
