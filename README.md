@@ -149,4 +149,9 @@ npm run dev  # API on port 3001
 npm run dev  # http://localhost:5173
 ```
 
+With the API running, `node dev/seed.mjs` adds synthetic invoices and other
+documents in several languages and currencies, stored as if the worker had
+read them (amounts, made-up exchange rates, translations). It skips titles that
+exist. The Japanese and Chinese invoices need a CJK font, set with `CJK_FONT`.
+
 Image: `podman build -t signdesk .`
