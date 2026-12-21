@@ -135,7 +135,12 @@ cd ..
 ```
 
 `podman compose down -v` in `dev/` deletes the test Paperless with all its
-data. To use another test Paperless instead, configure `server/dev.env` from
+data. After a reset, run `podman compose up -d` and `./setup.sh --force`
+in `dev/` to replace the old token. Source the new environment and restart
+the API. SignDesk listens on all interfaces by default. With the shared
+test password, keep port 3001 accessible only to trusted clients.
+
+To use another test Paperless instead, configure `server/dev.env` from
 `deploy/signdesk.env.example`, without `AGENTS_FILE`, and with
 `COOKIE_SECURE=false` for local HTTP.
 
@@ -148,5 +153,16 @@ npm run dev  # API on port 3001
 # Terminal 2, from the repository root
 npm run dev  # http://localhost:5173
 ```
+
+With the API running, `node dev/seed.mjs` adds synthetic invoices and other
+documents in several languages and currencies, stored as if the worker had
+read them (amounts, made-up exchange rates, translations). Rerun the command
+after an interruption to fill in missing fields and accounts. It only updates
+unique title matches uploaded by `Testdaten`.
+
+For the Japanese and Chinese invoices, install `fonts-droid-fallback` on
+Debian or Ubuntu with `sudo apt install fonts-droid-fallback`. Alternatively,
+run `CJK_FONT=/path/to/font.ttf node dev/seed.mjs` with a CJK font in TTF
+or OTF format. Without a font, the script skips these two invoices.
 
 Image: `podman build -t signdesk .`

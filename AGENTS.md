@@ -8,7 +8,7 @@ SignDesk is a German-language document manager backed by Paperless-ngx.
 - `server/src/` contains the Fastify API. See `routes.ts` for endpoints, `paperless.ts` for storage integration, `pdf.ts` for PDF operations, and `worker.ts` for background processing.
 - `server/src/assets.ts` manages stamps and shared signatures. Personal signatures stay in the browser.
 - `deploy/` contains the environment example and Podman service definition.
-- `dev/` contains a Podman Compose test Paperless and `setup.sh`, which writes `server/dev.env` for it.
+- `dev/` contains a Podman Compose test Paperless, `setup.sh`, which writes `server/dev.env` for it, and `seed.mjs`, which adds synthetic, already processed documents while the API runs.
 
 ## Local Development and Builds
 
