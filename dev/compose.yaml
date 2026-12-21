@@ -1,0 +1,37 @@
+# Throwaway Paperless-ngx for local development. Testing only: fixed admin password,
+# use synthetic documents only. Start, then run dev/setup.sh to write server/dev.env:
+#   cd dev && podman compose up -d && ./setup.sh
+# Reset everything (from dev/):
+#   podman compose down -v
+
+name: signdesk-dev
+
+services:
+  redis:
+    image: docker.io/library/redis:8
+    restart: unless-stopped
+
+  paperless:
+    image: ghcr.io/paperless-ngx/paperless-ngx:3.6
+    restart: unless-stopped
+    depends_on:
+      - redis
+    ports:
+      - 127.0.0.1:8000:8000
+    environment:
+      PAPERLESS_REDIS: redis://redis:6379
+      # Required since 3.6. Fixed here because this instance is only for testing.
+      PAPERLESS_SECRET_KEY: signdesk-dev-only-not-a-secret-0f3c9a7e5b2d4c18a6e1
+      PAPERLESS_ADMIN_USER: admin
+      PAPERLESS_ADMIN_PASSWORD: admin
+      PAPERLESS_URL: http://localhost:8000
+      PAPERLESS_CONSUMER_DELETE_DUPLICATES: 'true'
+      PAPERLESS_OCR_LANGUAGE: deu+eng
+      PAPERLESS_TIME_ZONE: Europe/Berlin
+    volumes:
+      - paperless-data:/usr/src/paperless/data
+      - paperless-media:/usr/src/paperless/media
+
+volumes:
+  paperless-data:
+  paperless-media:

@@ -123,9 +123,21 @@ npm --prefix server ci --include=optional
 npm run check  # build the UI and API, then run server tests
 ```
 
-To run the app, configure `server/dev.env` from `deploy/signdesk.env.example`
-with a test Paperless instance and `COOKIE_SECURE=false` for local HTTP.
-Never test with real documents.
+To run the app, start a test Paperless with Podman Compose. `setup.sh` creates
+a Paperless user with the rights SignDesk needs and writes `server/dev.env`
+(`--force` overwrites it). Never test with real documents.
+
+```bash
+cd dev
+podman compose up -d  # Paperless on http://localhost:8000, admin / admin
+./setup.sh            # SignDesk password: signdesk
+cd ..
+```
+
+`podman compose down -v` in `dev/` deletes the test Paperless with all its
+data. To use another test Paperless instead, configure `server/dev.env` from
+`deploy/signdesk.env.example`, without `AGENTS_FILE`, and with
+`COOKIE_SECURE=false` for local HTTP.
 
 ```bash
 # Terminal 1, from the repository root

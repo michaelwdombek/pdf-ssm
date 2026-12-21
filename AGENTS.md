@@ -8,12 +8,13 @@ SignDesk is a German-language document manager backed by Paperless-ngx.
 - `server/src/` contains the Fastify API. See `routes.ts` for endpoints, `paperless.ts` for storage integration, `pdf.ts` for PDF operations, and `worker.ts` for background processing.
 - `server/src/assets.ts` manages stamps and shared signatures. Personal signatures stay in the browser.
 - `deploy/` contains the environment example and Podman service definition.
+- `dev/` contains a Podman Compose test Paperless and `setup.sh`, which writes `server/dev.env` for it.
 
 ## Local Development and Builds
 
 Use Node 26. Run `npm ci` in both the repository root and `server/`. Each package has its own lockfile.
 
-1. Create `server/dev.env` from `deploy/signdesk.env.example`. Use a test Paperless instance and set `COOKIE_SECURE=false` only for local HTTP. Keep credentials out of Git and the Paperless token on the server.
+1. Start the test Paperless and write `server/dev.env`: in `dev/`, run `podman compose up -d`, then `./setup.sh`. It serves Paperless on `http://localhost:8000` (admin / admin) and sets the SignDesk password to `signdesk`. Reset it with `podman compose down -v`. To use another test Paperless instead, create `server/dev.env` from `deploy/signdesk.env.example` and set `COOKIE_SECURE=false` only for local HTTP. Keep credentials out of Git and the Paperless token on the server.
 2. In `server/`, run `set -a; . ./dev.env; set +a`, then `npm run dev` to watch the API on port 3001.
 3. In another terminal at the root, run `npm run dev`. Open `http://localhost:5173`. Vite proxies `/api` to the server.
 
