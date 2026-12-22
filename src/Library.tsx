@@ -1,3 +1,4 @@
+import { groupDocuments, Originals, PartLabel, SplitSource } from './DocumentGroup'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, formatDate, formatMoney, isForeign, languageName, message, upload, type Doc, type DocType } from './api'
 
@@ -54,10 +55,8 @@ function UploadButton({ label, hint, onFiles }: { label: string; hint: string; o
 export function Library() {
   const [q, setQ] = useState('')
   const [type, setType] = useState<DocType | ''>('')
-  const [account, setAccount] = useState('')
   const [replaced, setReplaced] = useState(false)
   const [done, setDone] = useState(false)
-  const [accounts, setAccounts] = useState<string[]>([])
   const [documents, setDocuments] = useState<Doc[]>()
   const [more, setMore] = useState(false)
   const [amounts, setAmounts] = useState<Amounts>()
@@ -71,7 +70,7 @@ export function Library() {
   const load = useCallback(
     async (wanted: number) => {
       const request = ++latest.current
-      const params = new URLSearchParams({ q, type, account, replaced: String(replaced), done: String(done), page: String(wanted) })
+      const params = new URLSearchParams({ q, type, replaced: String(replaced), done: String(done), page: String(wanted) })
       try {
         const result = await api<{ documents: Doc[]; more: boolean; amounts?: Amounts }>('GET', `/documents?${params}`)
         if (request !== latest.current) return
@@ -88,17 +87,13 @@ export function Library() {
         if (request === latest.current) setError(message(problem))
       }
     },
-    [q, type, account, replaced, done],
+    [q, type, replaced, done],
   )
 
   useEffect(() => {
     const timer = setTimeout(() => void load(1), q ? 300 : 0)
     return () => clearTimeout(timer)
   }, [load, q])
-  useEffect(() => {
-    api<string[]>('GET', '/accounts').then(setAccounts, () => undefined)
-  }, [])
-
   // Shows new translations and amounts without a click, as long as only the first page is open
   const waiting = documents?.some(doc => !doc.fields.processed) ?? false
   useEffect(() => {
@@ -148,6 +143,45 @@ export function Library() {
     void load(1)
   }
 
+  function renderDocument(doc: Doc) {
+    const position = selected.findIndex(item => item.id === doc.id)
+    return (
+      <div key={doc.id} className={`document ${position >= 0 ? 'selected' : ''}`}>
+        <button
+          className="select"
+          aria-pressed={position >= 0}
+          aria-label={`${doc.title} auswählen`}
+          onClick={() => setSelected(old => (position >= 0 ? old.filter(item => item.id !== doc.id) : [...old, doc]))}
+        >
+          {position >= 0 ? position + 1 : ''}
+        </button>
+        <a className="document-link" href={`#/${doc.id}`}>
+          <img src={`/api/documents/${doc.id}/thumb`} alt="" loading="lazy" />
+          <span className="info">
+            {doc.group?.kind === 'split' && <PartLabel group={doc.group} />}
+            <strong>{doc.title}</strong>
+            <span className="muted">
+              {doc.type === 'invoice' ? 'Rechnung' : 'Sonstiges'} · {formatDate(doc.date)}
+              {doc.pages ? ` · ${doc.pages} ${doc.pages === 1 ? 'Seite' : 'Seiten'}` : ''}
+            </span>
+            {doc.fields.amount && (
+              <span>
+                {formatMoney(doc.fields.amount)}
+                {doc.fields.eur && !doc.fields.amount.startsWith('EUR') && <span className="muted"> ≈ {formatMoney(doc.fields.eur)}</span>}
+              </span>
+            )}
+            <span className="badges">
+              {isForeign(doc) && <span className="badge">{languageName(doc.fields.language) || 'Fremdsprache'}</span>}
+              {doc.replaced && <span className="badge">Ersetzt</span>}
+              {doc.done && <span className="badge">Erledigt</span>}
+            </span>
+          </span>
+        </a>
+        {doc.group?.kind === 'merge' && <Originals sources={doc.group.sources} />}
+      </div>
+    )
+  }
+
   return (
     <>
       <section className="uploads">
@@ -171,11 +205,6 @@ export function Library() {
           <option value="invoice">Rechnungen</option>
           <option value="other">Sonstiges</option>
         </select>
-        <select aria-label="Konto" value={account} onChange={event => setAccount(event.target.value)}>
-          <option value="">Alle Konten</option>
-          <option value="none">Noch kein Konto</option>
-          {accounts.map(name => <option key={name}>{name}</option>)}
-        </select>
         <label className="check">
           <input type="checkbox" checked={replaced} onChange={event => setReplaced(event.target.checked)} />
           Ersetzte anzeigen
@@ -193,42 +222,14 @@ export function Library() {
           {!q.match(/€|eur/i) && ' Danach Dokumente, in denen die Zahl vorkommt.'}
         </p>
       )}
-      {documents?.length === 0 && <p className="empty">{q || type || account ? 'Nichts gefunden.' : 'Noch keine Dokumente.'}</p>}
+      {documents?.length === 0 && <p className="empty">{q || type ? 'Nichts gefunden.' : 'Noch keine Dokumente.'}</p>}
       <ul className="documents">
-        {documents?.map(doc => {
-          const position = selected.findIndex(item => item.id === doc.id)
+        {groupDocuments(documents ?? []).map(({ key, members }) => {
+          const group = members[0].group
           return (
-            <li key={doc.id} className={`card ${position >= 0 ? 'selected' : ''}`}>
-              <button
-                className="select"
-                aria-pressed={position >= 0}
-                aria-label={`${doc.title} auswählen`}
-                onClick={() => setSelected(old => (position >= 0 ? old.filter(item => item.id !== doc.id) : [...old, doc]))}
-              >
-                {position >= 0 ? position + 1 : ''}
-              </button>
-              <a href={`#/${doc.id}`}>
-                <img src={`/api/documents/${doc.id}/thumb`} alt="" loading="lazy" />
-                <span className="info">
-                  <strong>{doc.title}</strong>
-                  <span className="muted">
-                    {doc.type === 'invoice' ? 'Rechnung' : 'Sonstiges'} · {formatDate(doc.date)}
-                    {doc.pages ? ` · ${doc.pages} ${doc.pages === 1 ? 'Seite' : 'Seiten'}` : ''}
-                  </span>
-                  {doc.fields.amount && (
-                    <span>
-                      {formatMoney(doc.fields.amount)}
-                      {doc.fields.eur && !doc.fields.amount.startsWith('EUR') && <span className="muted"> ≈ {formatMoney(doc.fields.eur)}</span>}
-                    </span>
-                  )}
-                  <span className="badges">
-                    {doc.account && <span className="badge">{doc.account}</span>}
-                    {isForeign(doc) && <span className="badge">{languageName(doc.fields.language) || 'Fremdsprache'}</span>}
-                    {doc.replaced && <span className="badge">Ersetzt</span>}
-                    {doc.done && <span className="badge">Erledigt</span>}
-                  </span>
-                </span>
-              </a>
+            <li key={key} className={`card ${group?.kind === 'merge' ? 'stack' : ''}`}>
+              {group?.kind === 'split' && <SplitSource source={group.source} />}
+              {members.map(renderDocument)}
             </li>
           )
         })}

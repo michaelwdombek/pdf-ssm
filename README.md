@@ -7,7 +7,7 @@ A very simple page (in German) for the documents of a small team, with
 - Library with search in names, recognised text and translations, and for rough amounts: `135 €` finds
   everything from 121.50 € to 148.50 €
 - Put stamps, signatures, dates and remarks on a page; the original file is always kept
-- Merge and split documents, assign them to accounts, download them
+- Merge and split documents, browse their originals and download them
 - Mark documents as done: they disappear from the list and are deleted after 60 days
 - Foreign documents are translated into German, invoice amounts are recognised and converted to
   euros with the ECB rate of the invoice date
@@ -33,9 +33,8 @@ Personal signatures stay in the browser.
 | In SignDesk | In Paperless |
 |---|---|
 | Invoice / other | Document type `Rechnung` / `Sonstiges` |
-| Account | Tag `Konto: <name>` |
 | Stamped document | New version, the original stays |
-| Merged or split | New documents, the old ones get the tag `Ersetzt` and are hidden |
+| Merged or split | New documents store their sources in `Dokumentgruppe`. Originals get the tag `Ersetzt` |
 | Done | Tag `Erledigt` and field `Erledigt am` |
 | History | Notes |
 | Language, translation, amount, rate | Custom fields |
@@ -79,7 +78,7 @@ SignDesk after changes.
 |---|---|
 | `read` | Search, read and download |
 | `upload` | Add documents |
-| `edit` | Change name, type, date, account and amount, merge, split |
+| `edit` | Change name, type, date and amount, merge, split |
 | `stamp` | Put stamps, dates and remarks on pages |
 | `sign` | Put signatures on pages, only those released for agents |
 
@@ -88,17 +87,17 @@ Every request needs `Authorization: Bearer <key>`. Changes also need `X-On-Behal
 
 | Request | Purpose |
 |---|---|
-| `GET /api/documents?q=&type=invoice\|other&account=&page=` | Search, `account=none`: without account. `q=135 €` finds amounts of 135 € ± 10 % |
+| `GET /api/documents?q=&type=invoice\|other&page=` | Search. `q=135 €` finds amounts of 135 € ± 10 % |
 | `POST /api/documents` | Upload, multipart: `type`, `title` (optional), then `file`; returns `task` |
 | `GET /api/tasks/:task` | `working`, `done` (with `document`) or `failed` (with `message`) |
 | `GET /api/documents/:id` | Details, text, translation, history |
 | `GET /api/documents/:id/file` | Current PDF; `/original` for the uploaded file |
-| `PATCH /api/documents/:id` | `title`, `type`, `date`, `account`, `amount` with `currency` |
+| `PATCH /api/documents/:id` | `title`, `type`, `date`, `amount` with `currency` |
 | `POST /api/documents/:id/done` | `{"done": true}` or `false`, only for people |
 | `POST /api/documents/merge` | `{"documents": [1, 2], "title": "..."}` |
 | `POST /api/documents/:id/split` | `{"starts": [3]}`: the second part starts at page 3 |
 | `POST /api/documents/:id/stamp` | `{"items": [...]}`, see below |
-| `GET /api/accounts`, `GET /api/assets` | Accounts; stamps and released signatures |
+| `GET /api/assets` | Stamps and released signatures |
 
 Positions and sizes are fractions of the page as displayed, from the top left corner:
 
@@ -157,7 +156,7 @@ npm run dev  # http://localhost:5173
 With the API running, `node dev/seed.mjs` adds synthetic invoices and other
 documents in several languages and currencies, stored as if the worker had
 read them (amounts, made-up exchange rates, translations). Rerun the command
-after an interruption to fill in missing fields and accounts. It only updates
+after an interruption to fill in missing fields. It only updates
 unique title matches uploaded by `Testdaten`.
 
 For the Japanese and Chinese invoices, install `fonts-droid-fallback` on

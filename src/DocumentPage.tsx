@@ -1,20 +1,16 @@
+import { Originals, PartLabel, SplitSource } from './DocumentGroup'
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, formatDate, formatMoney, isForeign, languageName, message, type DocDetail } from './api'
 import { Pages } from './Pages'
 
 function EditForm({ doc, onSave, onCancel }: { doc: DocDetail; onSave: (change: object) => Promise<void>; onCancel: () => void }) {
-  const [accounts, setAccounts] = useState<string[]>([])
   const old = /^([A-Z]{3})(.+)$/.exec(doc.fields.amount ?? '')
   const oldAmount = old ? Number(old[2]).toLocaleString('de-DE', { minimumFractionDigits: 2, useGrouping: false }) : ''
-  useEffect(() => {
-    api<string[]>('GET', '/accounts').then(setAccounts, () => undefined)
-  }, [])
-
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const data = new FormData(event.currentTarget)
     const value = (name: string) => String(data.get(name) ?? '').trim()
-    const change: Record<string, unknown> = { title: value('title'), type: value('type'), date: value('date'), account: value('account') || null }
+    const change: Record<string, unknown> = { title: value('title'), type: value('type'), date: value('date') }
     if (value('amount') && (value('amount') !== oldAmount || value('currency').toUpperCase() !== old?.[1])) {
       // 1.234,50 and 1234,50 and 1234.50
       const amount = value('amount')
@@ -35,11 +31,6 @@ function EditForm({ doc, onSave, onCancel }: { doc: DocDetail; onSave: (change: 
         </select>
       </label>
       <label>Datum<input type="date" name="date" defaultValue={doc.date} required /></label>
-      <label>
-        Konto
-        <input name="account" list="accounts" defaultValue={doc.account ?? ''} maxLength={60} placeholder="auswählen oder neu eingeben" />
-        <datalist id="accounts">{accounts.map(name => <option key={name} value={name} />)}</datalist>
-      </label>
       <div className="row">
         <label>Betrag<input name="amount" inputMode="decimal" pattern="[\d.]*(,\d{1,2})?" defaultValue={oldAmount} /></label>
         <label>Währung<input name="currency" defaultValue={old?.[1] ?? 'EUR'} pattern="[A-Za-z]{3}" maxLength={3} /></label>
@@ -153,10 +144,16 @@ export function DocumentPage({ id }: { id: number }) {
           ) : undefined}
         />
         <aside>
+          {doc.group?.kind === 'merge' && <div className="card stack"><Originals sources={doc.group.sources} /></div>}
+          {doc.group?.kind === 'split' && (
+            <div className="card">
+              <PartLabel group={doc.group} />
+              <SplitSource source={doc.group.source} />
+            </div>
+          )}
           <dl className="card">
             <dt>Art</dt><dd>{doc.type === 'invoice' ? 'Rechnung' : 'Sonstiges'}</dd>
             <dt>Datum</dt><dd>{formatDate(doc.date)}</dd>
-            <dt>Konto</dt><dd>{doc.account ?? 'noch keins'}</dd>
             {doc.type === 'invoice' && (
               <>
                 <dt>Betrag</dt>

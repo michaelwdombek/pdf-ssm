@@ -29,16 +29,29 @@ const FIELD_NAMES = {
   translation: 'Übersetzung',
 }
 
+// Run node dev/seed.mjs --split-only to add just the two-page sample.
+const splitSample = {
+  type: 'other', title: 'Aufteilung testen – Bestellung und Lieferschein', date: '2026-12-22',
+  pages: [
+    ['TEIL A     /     BESTELLUNG', 'Seite 1 von 2', '', 'Bürobedarf Kranich GmbH', 'Bestellung Nr. B-2048 vom 21.12.2026', '',
+      '12 Notizbücher A5', '24 Bleistifte', '', 'Lieferung an das Musterbüro Nord', '', 'SYNTHETISCHES TESTDOKUMENT'],
+    ['TEIL B     /     LIEFERSCHEIN', 'Seite 2 von 2', '', 'Musterbüro Nord', 'Lieferschein Nr. L-3061 vom 22.12.2026', '',
+      'Zur Bestellung B-2048', '12 Notizbücher A5 und 24 Bleistifte erhalten.', '', 'Unterschrift: ______________________', '', 'SYNTHETISCHES TESTDOKUMENT'],
+  ],
+  fields: { processed: 'ja', language: 'deu' },
+}
+
 const DOCS = [
+  splitSample,
   {
-    type: 'invoice', title: 'Rechnung Bürobedarf Kranich', date: '2026-11-14', account: 'Büro',
+    type: 'invoice', title: 'Rechnung Bürobedarf Kranich', date: '2026-11-14',
     lines: ['Bürobedarf Kranich GmbH', 'Musterstraße 12, 12345 Beispielstadt', '', 'Rechnung Nr. 2026-1187', 'Rechnungsdatum: 14.11.2026', '',
       '10 x Kopierpapier A4          45,00 €', '4 x Toner schwarz            155,00 €', 'Nettobetrag                  200,00 €', 'USt. 19 %                     38,00 €',
       'Gesamtbetrag                 238,00 €', '', 'Zahlbar innerhalb von 14 Tagen.', 'SYNTHETISCHES TESTDOKUMENT'],
     fields: { processed: 'ja', language: 'deu', amount: 'EUR238.00', eur: 'EUR238.00' },
   },
   {
-    type: 'invoice', title: 'Invoice Northwind Software', date: '2026-12-02', account: 'IT',
+    type: 'invoice', title: 'Invoice Northwind Software', date: '2026-12-02',
     lines: ['Northwind Software Inc.', '100 Example Avenue, Springfield, USA', '', 'Invoice No. NW-55821', 'Invoice date: December 2, 2026', '',
       'Annual license, 10 seats      USD 1,100.00', 'Support plan                  USD   150.00', 'Total due                     USD 1,250.00', '',
       'Payment due within 30 days.', 'SYNTHETIC TEST DOCUMENT'],
@@ -72,7 +85,7 @@ const DOCS = [
       translation: 'Harbour Logistics Ltd\nVersandmitteilung\n\nIhre Sendung mit 2 Paletten hat unser Lager am 18. November 2026 verlassen.\nVoraussichtliche Lieferung: 25. November 2026.\nBitte bewahren Sie diese Mitteilung auf.\n\nSYNTHETISCHES TESTDOKUMENT' },
   },
   {
-    type: 'invoice', title: '請求書 さくら精密工業', date: '2026-11-25', account: 'Einkauf', cjk: true,
+    type: 'invoice', title: '請求書 さくら精密工業', date: '2026-11-25', cjk: true,
     lines: ['さくら精密工業株式会社', '〒100-0000 東京都架空区見本町1-2-3', '', '請求書', '請求書番号: SK-2026-0912', '請求日: 2026年11月25日', '',
       '精密ベアリング 200個      ¥96,000', '送料                      ¥12,000', '小計                     ¥108,000', '消費税 (10%)              ¥10,800',
       '合計金額                 ¥118,800', '', 'お支払期限: 2026年12月25日', 'SYNTHETIC TEST DOCUMENT / テスト用の架空の書類'],
@@ -89,21 +102,23 @@ const DOCS = [
   },
 ]
 
-async function pdf(lines, cjk) {
+async function pdf({ lines, pages = [lines], cjk }) {
   const doc = await PDFDocument.create()
   doc.registerFontkit(fontkit)
-  const page = doc.addPage([595, 842])
   const latin = await doc.embedFont(StandardFonts.Helvetica)
   // CJK fallback fonts often lack Latin letters and digits, and pdf-lib breaks them when subsetting
   const wide = cjk ? await doc.embedFont(readFileSync(CJK_FONT), { subset: false }) : latin
-  lines.forEach((line, i) => {
-    let x = 60
-    for (const [run] of line.matchAll(/[\u0000-\u1fff]+|[^\u0000-\u1fff]+/g)) {
-      const font = run.charCodeAt(0) < 0x2000 ? latin : wide
-      page.drawText(run, { x, y: 770 - i * 20, size: 12, font })
-      x += font.widthOfTextAtSize(run, 12)
-    }
-  })
+  for (const lines of pages) {
+    const page = doc.addPage([595, 842])
+    lines.forEach((line, i) => {
+      let x = 60
+      for (const [run] of line.matchAll(/[\u0000-\u1fff]+|[^\u0000-\u1fff]+/g)) {
+        const font = run.charCodeAt(0) < 0x2000 ? latin : wide
+        page.drawText(run, { x, y: 770 - i * 20, size: 12, font })
+        x += font.widthOfTextAtSize(run, 12)
+      }
+    })
+  }
   return Buffer.from(await doc.save())
 }
 
@@ -120,7 +135,7 @@ async function upload(item, cookie) {
   const form = new FormData()
   form.set('type', item.type)
   form.set('title', item.title)
-  form.set('file', new Blob([await pdf(item.lines, item.cjk)], { type: 'application/pdf' }), `${item.title}.pdf`)
+  form.set('file', new Blob([await pdf(item)], { type: 'application/pdf' }), `${item.title}.pdf`)
   const { task } = await check(await fetch(`${SIGNDESK}/api/documents`, { method: 'POST', headers: { cookie }, body: form }))
   let state
   for (let i = 0; i < 100; i++) {
@@ -151,7 +166,7 @@ async function main() {
     fieldIds[key] = field.id
   }
 
-  for (const item of DOCS) {
+  for (const item of process.argv.includes('--split-only') ? [splitSample] : DOCS) {
     if (item.cjk && !CJK_FONT) {
       console.log(`skipped  ${item.title}: no CJK font, set CJK_FONT`)
       continue
@@ -170,30 +185,22 @@ async function main() {
     }
 
     const missing = Object.entries(item.fields).filter(([key]) => doc.fields[key] == null)
-    const needsAccount = item.account && !doc.account
-    if (!missing.length && !needsAccount) {
+    if (!missing.length) {
       console.log(`exists   ${item.title}`)
       continue
     }
 
     // The date and processed flag are written together. Preserve later edits on retries.
-    if (missing.length) {
-      const raw = await paperless(`documents/${id}/`)
-      const set = missing.map(([key, value]) => ({ field: fieldIds[key], value }))
-      await paperless(`documents/${id}/`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          created: doc.fields.processed == null ? item.date : undefined,
-          custom_fields: [...raw.custom_fields.filter(old => !set.some(s => s.field === old.field)), ...set],
-        }),
-      })
-    }
-    if (needsAccount) {
-      await check(await fetch(`${SIGNDESK}/api/documents/${id}`, {
-        method: 'PATCH', headers: { cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ account: item.account }),
-      }))
-    }
+    const raw = await paperless(`documents/${id}/`)
+    const set = missing.map(([key, value]) => ({ field: fieldIds[key], value }))
+    await paperless(`documents/${id}/`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        created: doc.fields.processed == null ? item.date : undefined,
+        custom_fields: [...raw.custom_fields.filter(old => !set.some(s => s.field === old.field)), ...set],
+      }),
+    })
     console.log(`${existing.count ? 'resumed' : 'added'}    #${id} ${item.title}`)
   }
 }

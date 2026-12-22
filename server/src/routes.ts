@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { allow } from './auth.js'
 import { checkPng, type Assets } from './assets.js'
@@ -44,20 +45,14 @@ export function registerRoutes(app: FastifyInstance, config: Config, paperless: 
   // --- Documents ---
   app.get<{ Querystring: Record<string, string | undefined> }>('/api/documents', async request => {
     allow(request, 'read')
-    const { q, type, account, replaced, done, page } = request.query
+    const { q, type, replaced, done, page } = request.query
     return paperless.list({
       q,
       type: type ? docType(type) : undefined,
-      account: account || undefined,
       replaced: replaced === 'true',
       done: done === 'true',
       page: Math.max(1, Math.trunc(Number(page)) || 1),
     })
-  })
-
-  app.get('/api/accounts', async request => {
-    allow(request, 'read')
-    return paperless.accounts()
   })
 
   app.post('/api/documents', async request => {
@@ -122,7 +117,6 @@ export function registerRoutes(app: FastifyInstance, config: Config, paperless: 
     const before = await paperless.get(id)
     const title = body.title === undefined ? undefined : text(body.title, 'Name', 120)
     const type = body.type === undefined ? undefined : docType(body.type)
-    const account = body.account === undefined || body.account === null ? body.account : text(body.account, 'Konto', 60)
     if (body.date !== undefined && !isDate(body.date)) throw new UserError(400, 'Bitte ein gültiges Datum eingeben.')
     const date = body.date as string | undefined
 
@@ -147,12 +141,10 @@ export function registerRoutes(app: FastifyInstance, config: Config, paperless: 
     }
     if (title && title !== before.title) changes.push(`Name: ${title}`)
     if (date && date !== before.date) changes.push(`Datum: ${date}`)
-    if (account !== undefined && account !== before.account) changes.push(`Konto: ${account ?? 'keins'}`)
     if (!changes.length) return before
 
     await paperless.update(id, { title, type, date })
     if (Object.keys(fields).length) await paperless.setFields(id, fields)
-    if (account !== undefined && account !== before.account) await paperless.setAccount(id, account)
     await paperless.note(id, `Geändert von ${actor.label}. ${changes.join(', ')}`)
     return paperless.get(id)
   })
@@ -184,7 +176,9 @@ export function registerRoutes(app: FastifyInstance, config: Config, paperless: 
     const numbers = ids.map(id => `#${id}`).join(', ')
     const origin = `Zusammengefügt aus ${numbers} von ${actor.label}`
     const type = docs.some(doc => doc.type === 'invoice') ? 'invoice' : 'other'
-    const task = await paperless.upload(await merge(files), `${title}.pdf`, title, type, origin, docs[0].date)
+    const task = await paperless.upload(await merge(files), `${title}.pdf`, title, type, origin, docs[0].date, {
+      kind: 'merge', sources: docs.map(({ id, title }) => ({ id, title })),
+    })
     const id = await paperless.waitForTask(task)
     await paperless.markReplaced(ids as number[])
     for (const doc of docs) await paperless.note(doc.id, `Zusammengefügt zu #${id} von ${actor.label}`)
@@ -200,11 +194,16 @@ export function registerRoutes(app: FastifyInstance, config: Config, paperless: 
     }
     const doc = await paperless.get(id)
     const created: number[] = []
-    for (const part of await split(await paperless.pdf(id), starts as number[])) {
+    const parts = await split(await paperless.pdf(id), starts as number[])
+    const batch = randomUUID()
+    for (const [index, part] of parts.entries()) {
       const pages = part.from === part.to ? `Seite ${part.from}` : `Seite ${part.from}-${part.to}`
       const origin = `${pages} von #${id}, aufgeteilt von ${actor.label}`
       const title = `${doc.title} (${pages})`
-      const task = await paperless.upload(part.pdf, `${title}.pdf`, title, doc.type, origin, doc.date)
+      const task = await paperless.upload(part.pdf, `${title}.pdf`, title, doc.type, origin, doc.date, {
+        kind: 'split', source: { id, title: doc.title }, batch,
+        from: part.from, to: part.to, part: index + 1, total: parts.length,
+      })
       created.push((await paperless.waitForTask(task))!)
     }
     await paperless.markReplaced([id])

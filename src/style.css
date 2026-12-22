@@ -53,11 +53,23 @@ label.button > input { display: none; }
 .filters { display: flex; flex-wrap: wrap; gap: 0.6rem; margin: 1.2rem 0; align-items: center; }
 .filters input[type='search'] { flex: 1 1 20rem; }
 .empty { text-align: center; padding: 3rem; color: var(--muted); }
-.documents { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); gap: 0.8rem; }
-.documents li { position: relative; padding: 0.7rem; }
-.documents li.selected { outline: 3px solid var(--accent); }
-.documents a { display: flex; gap: 0.8rem; color: inherit; text-decoration: none; }
-.documents img { width: 5.5rem; height: 7.5rem; object-fit: cover; object-position: top; border: 1px solid var(--border); border-radius: 4px; }
+.documents { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); gap: 1.2rem 0.8rem; align-items: start; }
+.documents > li { padding: 0; min-width: 0; }
+.document { border-radius: 9px; position: relative; padding: 0.7rem; }
+.document.selected { outline: 3px solid var(--accent); }
+.document-link { display: flex; gap: 0.8rem; color: inherit; text-decoration: none; }
+.document-link img { width: 5.5rem; height: 7.5rem; object-fit: cover; object-position: top; border: 1px solid var(--border); border-radius: 4px; }
+.stack { box-shadow: 0 5px 0 -2px white, 0 5px 0 -1px var(--border), 0 10px 0 -4px white, 0 10px 0 -3px var(--border); }
+.document + .document, .document .originals { border-top: 1px solid var(--border); }
+.document .originals { margin-top: 0.7rem; padding-top: 0.6rem; }
+.originals summary, .part-label { font-size: 0.88rem; color: var(--accent); font-weight: 600; }
+.originals ol { margin: 0.6rem 0 0; padding-left: 1.6rem; color: var(--muted); }
+.originals li + li { margin-top: 0.4rem; }
+.originals a { display: flex; gap: 0.65rem; align-items: center; overflow-wrap: anywhere; }
+.originals img { width: 2rem; height: 2.7rem; object-fit: cover; object-position: top; border: 1px solid var(--border); }
+.split-source { overflow-wrap: anywhere; font-size: 0.92rem; color: var(--muted); }
+.split-source a { font-weight: 600; }
+.documents .split-source { background: #eaf2fb; padding: 0.65rem 0.7rem; border-radius: 9px 9px 0 0; }
 .info { display: flex; flex-direction: column; min-width: 0; padding-right: 2.5rem; }
 .info strong { overflow-wrap: anywhere; }
 .badges { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.3rem; }
