@@ -1,3 +1,12 @@
+export interface Source {
+  id: number
+  title: string
+}
+
+export type Group =
+  | { kind: 'merge'; sources: Source[] }
+  | { kind: 'split'; source: Source; from: number; to: number; part?: number; total?: number; batch?: string }
+
 export type DocType = 'invoice' | 'other'
 
 export interface Doc {
@@ -7,7 +16,7 @@ export interface Doc {
   date: string
   added: string
   pages: number | null
-  account: string | null
+  group?: Group
   replaced: boolean
   done: boolean
   deleteOn: string | null

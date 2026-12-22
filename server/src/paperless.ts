@@ -1,3 +1,4 @@
+import { readGroup, type Group } from './group.js'
 import type { Config } from './config.js'
 import { UserError } from './errors.js'
 import { DAY, isDate, iso, searchedAmount } from './rates.js'
@@ -7,6 +8,7 @@ export type DocType = 'invoice' | 'other'
 const TYPE_NAMES: Record<DocType, string> = { invoice: 'Rechnung', other: 'Sonstiges' }
 const FIELDS = {
   origin: ['Herkunft', 'string'],
+  group: ['Dokumentgruppe', 'longtext'],
   language: ['Sprache', 'string'],
   translation: ['Übersetzung', 'longtext'],
   amount: ['Betrag', 'monetary'],
@@ -21,7 +23,6 @@ export type Fields = Partial<Record<FieldName, string | number | null>>
 
 const REPLACED_TAG = 'Ersetzt'
 const DONE_TAG = 'Erledigt'
-const ACCOUNT_PREFIX = 'Konto: '
 /** Searching for 135 € finds amounts from 121.50 to 148.50: rates and card fees are never exact. */
 const AMOUNT_TOLERANCE = 0.1
 
@@ -49,7 +50,7 @@ export interface Doc {
   date: string
   added: string
   pages: number | null
-  account: string | null
+  group?: Group
   replaced: boolean
   done: boolean
   /** Day of the automatic deletion, only for documents that are done */
@@ -66,8 +67,6 @@ export interface DocDetail extends Doc {
 export interface ListOptions {
   q?: string
   type?: DocType
-  /** Account name, or "none" for documents without one */
-  account?: string
   replaced?: boolean
   done?: boolean
   page: number
@@ -133,21 +132,14 @@ export class Paperless {
     this.doneTag = await this.ensure('tags', DONE_TAG, { matching_algorithm: 0 })
   }
 
-  private async accountTags(): Promise<Named[]> {
-    return (await this.all('tags')).filter(tag => tag.name.startsWith(ACCOUNT_PREFIX))
-  }
-
-  async accounts(): Promise<string[]> {
-    return (await this.accountTags()).map(tag => tag.name.slice(ACCOUNT_PREFIX.length)).sort()
-  }
-
-  private convert(raw: RawDocument, accounts: Named[]): Doc {
+  private convert(raw: RawDocument): Doc {
     const fields: Fields = {}
     for (const [key, id] of Object.entries(this.fieldIds)) {
       const found = raw.custom_fields.find(field => field.field === id)
       if (found) fields[key as FieldName] = found.value
     }
-    const account = accounts.find(tag => raw.tags.includes(tag.id))
+    const group = readGroup(fields.group, fields.origin, raw.title)
+    delete fields.group
     const done = raw.tags.includes(this.doneTag)
     return {
       id: raw.id,
@@ -156,7 +148,7 @@ export class Paperless {
       date: raw.created,
       added: raw.added,
       pages: raw.page_count,
-      account: account ? account.name.slice(ACCOUNT_PREFIX.length) : null,
+      group,
       replaced: raw.tags.includes(this.replacedTag),
       done,
       deleteOn: done && fields.done ? iso(Date.parse(String(fields.done)) + this.config.doneDeleteDays * DAY) : null,
@@ -165,17 +157,10 @@ export class Paperless {
   }
 
   async list(options: ListOptions): Promise<{ documents: Doc[]; more: boolean; amounts?: { from: number; to: number } }> {
-    const accounts = await this.accountTags()
     const params = new URLSearchParams({ ordering: '-added', page_size: '50', page: String(options.page) })
     if (options.type) params.set('document_type__id', String(this.types[options.type]))
     const without = options.replaced ? [] : [this.replacedTag]
     if (!options.done) without.push(this.doneTag)
-    if (options.account === 'none') without.push(...accounts.map(tag => tag.id))
-    else if (options.account) {
-      const tag = accounts.find(item => item.name === ACCOUNT_PREFIX + options.account)
-      if (!tag) return { documents: [], more: false }
-      params.set('tags__id__all', String(tag.id))
-    }
     if (without.length) params.set('tags__id__none', without.join(','))
 
     const query = async (extra: Record<string, string>) =>
@@ -186,7 +171,7 @@ export class Paperless {
     const q = options.q?.trim()
     if (!q) {
       const result = await query({})
-      return { documents: result.results.map(raw => this.convert(raw, accounts)), more: result.next !== null }
+      return { documents: result.results.map(raw => this.convert(raw)), more: result.next !== null }
     }
     // With several queries, one can have fewer pages than the others. Paperless answers 404 after the last one.
     const part = (extra: Record<string, string>) =>
@@ -212,11 +197,11 @@ export class Paperless {
     ])
     const distance = (doc: Doc) => Math.abs(Number(String(doc.fields.eur).slice(3)) - wanted!.amount)
     const found = new Map<number, Doc>()
-    for (const doc of near.results.map(raw => this.convert(raw, accounts)).sort((a, b) => distance(a) - distance(b))) {
+    for (const doc of near.results.map(raw => this.convert(raw)).sort((a, b) => distance(a) - distance(b))) {
       found.set(doc.id, doc)
     }
     for (const raw of words.flatMap(result => result.results)) {
-      if (!found.has(raw.id)) found.set(raw.id, this.convert(raw, accounts))
+      if (!found.has(raw.id)) found.set(raw.id, this.convert(raw))
     }
     return {
       documents: [...found.values()],
@@ -226,12 +211,11 @@ export class Paperless {
   }
 
   async get(id: number): Promise<DocDetail> {
-    const [raw, notes, accounts] = await Promise.all([
+    const [raw, notes] = await Promise.all([
       this.json<RawDocument>('GET', `documents/${id}/`),
       this.json<{ created: string; note: string }[]>('GET', `documents/${id}/notes/`),
-      this.accountTags(),
     ])
-    const doc = this.convert(raw, accounts)
+    const doc = this.convert(raw)
     const history = notes.map(note => ({ time: note.created, text: note.note }))
     if (doc.fields.origin) history.push({ time: raw.added, text: String(doc.fields.origin) })
     return {
@@ -269,12 +253,14 @@ export class Paperless {
   }
 
   /** Returns a task id, see task(). */
-  async upload(file: Buffer, fileName: string, title: string, type: DocType, origin: string, date?: string): Promise<string> {
+  async upload(file: Buffer, fileName: string, title: string, type: DocType, origin: string, date?: string, group?: Group): Promise<string> {
     const form = new FormData()
     form.set('document', new Blob([new Uint8Array(file)]), fileName)
     form.set('title', title.slice(0, 120))
     form.set('document_type', String(this.types[type]))
-    form.set('custom_fields', JSON.stringify({ [this.fieldIds.origin]: origin.slice(0, 120) }))
+    const fields = { [this.fieldIds.origin]: origin.slice(0, 120) }
+    if (group) fields[this.fieldIds.group] = JSON.stringify(group)
+    form.set('custom_fields', JSON.stringify(fields))
     if (date) form.set('created', date)
     return this.json<string>('POST', 'documents/post_document/', form)
   }
@@ -366,12 +352,6 @@ export class Paperless {
     await this.change(id, raw => ({ tags: [...new Set([...raw.tags.filter(tag => !remove.includes(tag)), ...add])] }))
   }
 
-  async setAccount(id: number, account: string | null): Promise<void> {
-    const tags = await this.accountTags()
-    const add = account ? [await this.ensure('tags', ACCOUNT_PREFIX + account, { matching_algorithm: 0 })] : []
-    await this.changeTags(id, add, tags.map(tag => tag.id))
-  }
-
   async markReplaced(ids: number[]): Promise<void> {
     for (const id of ids) await this.changeTags(id, [this.replacedTag], [])
   }
@@ -401,7 +381,7 @@ export class Paperless {
     for (const { id } of (await this.json<{ results: RawDocument[] }>('GET', `documents/?${params}`)).results) {
       await this.locked(`data ${id}`, async () => {
         // Somebody may have opened it again in the meantime
-        const doc = this.convert(await this.json<RawDocument>('GET', `documents/${id}/`), [])
+        const doc = this.convert(await this.json<RawDocument>('GET', `documents/${id}/`))
         if (!doc.done || !isDate(doc.fields.done) || doc.fields.done > last) return
         await this.request('DELETE', `documents/${id}/`)
         deleted.push(id)
@@ -418,6 +398,6 @@ export class Paperless {
       custom_field_query: JSON.stringify([FIELDS.processed[0], 'exists', false]),
     })
     const result = await this.json<{ results: RawDocument[] }>('GET', `documents/?${params}`)
-    return result.results.map(raw => ({ doc: this.convert(raw, []), text: raw.content }))
+    return result.results.map(raw => ({ doc: this.convert(raw), text: raw.content }))
   }
 }
