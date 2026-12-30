@@ -78,19 +78,27 @@ test('undo every action, once', async t => {
   assert.deepEqual(sent.map(doc => doc.widths), [[401, 402]])
 })
 
-test('turned pages stay turned, also after undo and append', async t => {
-  const { inbox, session, sent, decide } = await setup(t, 2)
-  const turn = (page?: number) => inbox.turn(session, inbox.view().queue[0].id, page)
-  await turn()
+test('pages keep their new order and rotation, also after undo and append', async t => {
+  const { inbox, session, sent, decide } = await setup(t, 4)
+  const [a, b] = inbox.view().queue
+  const arrange = (sheets: unknown) => inbox.arrange(session, inbox.view().queue[0].id, sheets)
+  await inbox.decide(session, b.id, 'append')
+  const [first, second] = inbox.view().queue[0].sheets
+  await arrange([{ ...second, turn: 180 }, first])
+  for (const wrong of [undefined, [first], [first, first], [first, { ...second, turn: 45 }], [first, { ...second, page: 2 }]]) {
+    await assert.rejects(arrange(wrong), /every page/)
+  }
+  // The pages of the second scan leave the first one, wherever they are now
+  await inbox.undo(session)
+  assert.deepEqual(inbox.view().queue.slice(0, 2), [a, b])
+  await inbox.decide(session, b.id, 'append')
+  await arrange([{ ...second, turn: 180 }, first])
   await decide('invoice')
   await inbox.undo(session)
-  assert.deepEqual(inbox.view().queue[0].parts[0].turns, [180])
-  await turn(1)
-  await assert.rejects(turn(2), /from 1 to 1/)
-  await decide('invoice', 'append')
+  await decide('invoice', 'append', 'other')
   await inbox.finish(session)
   await inbox.work()
-  assert.deepEqual([sent[0].widths, sent[0].turns], [[401, 402], [270, 0]])
+  assert.deepEqual(sent.map(doc => [doc.widths, doc.turns]), [[[402, 401, 403], [180, 0, 0]], [[404], [0]]])
 })
 
 test('scans can be joined and decided in any order', async t => {
@@ -109,13 +117,11 @@ test('scans can be joined and decided in any order', async t => {
   assert.deepEqual(waiting().map(([name]) => name), ['1.pdf', '3.pdf', '4.pdf', '5.pdf'])
   await inbox.decide(session, id(4), 'other')
   await inbox.decide(session, id(3), 'append')
-  await inbox.turn(session, id(1))
   await inbox.decide(session, id(1), 'invoice')
   await inbox.decide(session, id(5), 'append')
   await inbox.finish(session)
   await inbox.work()
   assert.deepEqual(sent.map(doc => [doc.type, doc.widths]), [['other', [404]], ['invoice', [401, 402, 403, 405]]])
-  assert.deepEqual(sent[1].turns, [180, 180, 180, 0])
   assert.equal(await stored(), 0)
 })
 

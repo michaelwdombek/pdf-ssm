@@ -2,7 +2,7 @@ import type * as pdfjs from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
-function Page({ pdf, number, turn = 0, children }: { pdf: pdfjs.PDFDocumentProxy; number: number; turn?: number; children?: ReactNode }) {
+export function Page({ pdf, number, turn = 0, children }: { pdf: pdfjs.PDFDocumentProxy; number: number; turn?: number; children?: ReactNode }) {
   const box = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const [ratio, setRatio] = useState(1.414)
@@ -47,11 +47,56 @@ function Page({ pdf, number, turn = 0, children }: { pdf: pdfjs.PDFDocumentProxy
   )
 }
 
-export function Pages({ url, turns, title, onCount, overlay, between }: { url: string; turns?: number[]; title?: (page: number, count: number) => ReactNode; onCount?: (count: number) => void; overlay?: (page: number) => ReactNode; between?: (page: number) => ReactNode }) {
+/** Several PDFs at once. Files that stay in the list are not loaded again. */
+export function usePdfs(urls: string[]): Record<string, pdfjs.PDFDocumentProxy | 'failed' | undefined> {
+  const [loaded, setLoaded] = useState<Record<string, pdfjs.PDFDocumentProxy | 'failed'>>({})
+  const tasks = useRef(new Map<string, { stop: () => void }>())
+  const list = [...new Set(urls)].sort().join('\n')
+
+  useEffect(() => {
+    const wanted = new Set(list ? list.split('\n') : [])
+    for (const [url, task] of tasks.current) {
+      if (wanted.has(url)) continue
+      task.stop()
+      tasks.current.delete(url)
+    }
+    for (const url of wanted) {
+      if (tasks.current.has(url)) continue
+      let stopped = false
+      let task: pdfjs.PDFDocumentLoadingTask | undefined
+      tasks.current.set(url, {
+        stop: () => {
+          stopped = true
+          void task?.destroy()
+          setLoaded(({ [url]: _, ...rest }) => rest)
+        },
+      })
+      void (async () => {
+        const { getDocument, GlobalWorkerOptions } = await import('pdfjs-dist')
+        if (stopped) return
+        GlobalWorkerOptions.workerSrc = workerUrl
+        task = getDocument({ url })
+        const pdf = await task.promise
+        if (!stopped) setLoaded(old => ({ ...old, [url]: pdf }))
+      })().catch(() => {
+        if (!stopped) setLoaded(old => ({ ...old, [url]: 'failed' }))
+      })
+    }
+  }, [list])
+
+  useEffect(() => {
+    const running = tasks.current
+    return () => {
+      for (const task of running.values()) task.stop()
+      running.clear()
+    }
+  }, [])
+  return loaded
+}
+
+export function Pages({ url, title, overlay, between }: { url: string; title?: (page: number, count: number) => ReactNode; overlay?: (page: number) => ReactNode; between?: (page: number) => ReactNode }) {
   const [pdf, setPdf] = useState<pdfjs.PDFDocumentProxy>()
   const [failed, setFailed] = useState(false)
-  const counted = useRef(onCount)
-  counted.current = onCount
 
   useEffect(() => {
     setFailed(false)
@@ -63,9 +108,7 @@ export function Pages({ url, turns, title, onCount, overlay, between }: { url: s
       GlobalWorkerOptions.workerSrc = workerUrl
       task = getDocument({ url })
       const document = await task.promise
-      if (cancelled) return
-      setPdf(document)
-      counted.current?.(document.numPages)
+      if (!cancelled) setPdf(document)
     }
     load().catch(() => {
       if (!cancelled) setFailed(true)
@@ -85,7 +128,7 @@ export function Pages({ url, turns, title, onCount, overlay, between }: { url: s
         <div key={number}>
           {number > 1 && between?.(number)}
           {title?.(number, pdf.numPages)}
-          <Page pdf={pdf} number={number} turn={turns?.[number - 1]}>{overlay?.(number)}</Page>
+          <Page pdf={pdf} number={number}>{overlay?.(number)}</Page>
         </div>
       ))}
     </div>

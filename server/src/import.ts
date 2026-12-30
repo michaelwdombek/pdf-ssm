@@ -41,10 +41,10 @@ export function registerImport(app: FastifyInstance, inbox: Inbox): void {
     return inbox.view(session)
   })
 
-  app.post<Body>('/api/import/turn', async request => {
+  app.post<Body>('/api/import/arrange', async request => {
     person(request)
-    const { session, scan, page } = request.body ?? {}
-    await inbox.turn(session, scan, page)
+    const { session, scan, sheets } = request.body ?? {}
+    await inbox.arrange(session, scan, sheets)
     return inbox.view(session)
   })
 

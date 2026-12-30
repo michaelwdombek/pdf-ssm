@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { FastifyBaseLogger } from 'fastify'
 import { UserError } from './errors.js'
 import type { DocType, Paperless } from './paperless.js'
-import { merge, pageCount, rotate } from './pdf.js'
+import { compose, pageCount, type Sheet } from './pdf.js'
 
 export const ACTIONS = ['invoice', 'other', 'append', 'discard'] as const
 export type Action = (typeof ACTIONS)[number]
@@ -12,12 +12,8 @@ export type Action = (typeof ACTIONS)[number]
 interface Scan {
   id: string
   name: string
-  /** null: protected or damaged, can't be joined with others */
-  pages: number | null
-  /** Degrees clockwise for every page, applied when the document is sent */
-  turns?: number[]
-  /** Scans that were appended while this one was still waiting */
-  more?: Scan[]
+  /** The pages in the order people want. Empty: protected or damaged, can only be sent as it is. */
+  sheets: Sheet[]
 }
 interface Decided {
   type: DocType
@@ -55,13 +51,13 @@ const INTERVAL = 2000
 const today = (now = new Date()) =>
   `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
 
-/** A scan with everything that was appended to it, in the order of the pages. */
-const flat = (scan: Scan): Scan[] => [scan, ...(scan.more ?? []).flatMap(flat)]
-const total = (scans: Scan[]) => scans.flatMap(flat).reduce((sum, scan) => sum + (scan.pages ?? 1), 0)
-const damaged = (scans: Scan[]) => scans.flatMap(flat).some(scan => scan.pages === null)
-
 const files = (state: State) =>
-  new Set([...state.queue, ...state.docs.flatMap(doc => doc.scans), ...state.jobs.flatMap(job => job.scans), ...(state.last ? [state.last.scan] : [])].flatMap(flat).map(scan => scan.id))
+  new Set(
+    [...state.queue, ...state.docs.flatMap(doc => doc.scans), ...state.jobs.flatMap(job => job.scans), ...(state.last ? [state.last.scan] : [])]
+      .flatMap(scan => [scan.id, ...scan.sheets.map(sheet => sheet.file)]),
+  )
+
+const key = ({ file, page }: Sheet) => `${file}:${page}`
 
 /** Moves decided documents to the jobs. keep: how many of the newest ones stay. */
 function send(state: State, keep: number): void {
@@ -69,8 +65,7 @@ function send(state: State, keep: number): void {
     const day = today()
     if (state.counter.day !== day) state.counter = { day, number: 0 }
     const title = `batch-${day}-${String(++state.counter.number).padStart(3, '0')}`
-    const doc = state.docs.shift()!
-    state.jobs.push({ id: randomUUID(), title, ...doc, scans: doc.scans.flatMap(flat), state: 'open' })
+    state.jobs.push({ id: randomUUID(), title, ...state.docs.shift()!, state: 'open' })
   }
 }
 
@@ -141,7 +136,7 @@ export class Inbox {
   view(session?: unknown) {
     const { queue, docs, jobs, last } = this.state
     const previous = docs.at(-1)
-    const end = previous?.scans.flatMap(flat).at(-1)
+    const sheets = previous?.scans.flatMap(scan => scan.sheets) ?? []
     return {
       mine: !!this.state.session && this.state.session.id === session,
       owner: this.state.session?.name ?? null,
@@ -149,11 +144,11 @@ export class Inbox {
       queue: queue.map(scan => ({
         id: scan.id,
         name: scan.name,
-        pages: damaged([scan]) ? null : total([scan]),
-        parts: flat(scan).map(({ id, turns }) => ({ id, turns })),
+        pages: scan.sheets.length || null,
+        sheets: scan.sheets,
       })),
       previous: previous
-        ? { type: previous.type, end: { id: end!.id, turns: end!.turns }, pages: damaged(previous.scans) ? null : total(previous.scans) }
+        ? { type: previous.type, id: previous.scans[0].id, pages: sheets.length || null, end: sheets.slice(-2) }
         : null,
       canUndo: !!last,
       decided: docs.length + jobs.length,
@@ -164,7 +159,10 @@ export class Inbox {
 
   async add(name: string, bytes: Buffer): Promise<void> {
     if (!bytes.subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new UserError(400, 'Der Stapelimport nimmt nur PDF-Dateien an.')
-    const scan: Scan = { id: randomUUID(), name: name.slice(0, 120), pages: await pageCount(bytes) }
+    const id = randomUUID()
+    const count = (await pageCount(bytes)) ?? 0
+    const sheets = Array.from({ length: count }, (_, index) => ({ file: id, page: index + 1, turn: 0 }))
+    const scan: Scan = { id, name: name.slice(0, 120), sheets }
     await writeFile(this.path(scan.id), bytes, { mode: 0o600 })
     await this.change(state => void state.queue.push(scan))
     this.active = Date.now()
@@ -198,10 +196,10 @@ export class Inbox {
       if (action === 'append') {
         const previous = before ? [before] : state.docs.at(-1)?.scans
         if (!previous) throw new UserError(409, 'Es gibt kein vorheriges Dokument.')
-        if (damaged([...previous, scan])) {
+        if ([...previous, scan].some(item => !item.sheets.length)) {
           throw new UserError(409, 'Geschützte oder beschädigte PDFs können nicht zusammengefügt werden.')
         }
-        if (before) (before.more ??= []).push(scan)
+        if (before) before.sheets.push(...scan.sheets)
         else previous.push(scan)
       } else if (action !== 'discard') state.docs.push({ type: action, scans: [scan], by: name })
       state.queue.splice(index, 1)
@@ -211,22 +209,18 @@ export class Inbox {
     })
   }
 
-  /** One page of a file by a quarter, or without a page the whole scan and everything appended upside down. */
-  turn(session: unknown, id: unknown, page?: unknown): Promise<void> {
+  /** New order and rotation of the pages of a waiting scan. No page can get lost or appear twice. */
+  arrange(session: unknown, id: unknown, sheets: unknown): Promise<void> {
     return this.change(state => {
       this.own(state, session)
-      const scan = state.queue.flatMap(flat).find(item => item.id === id)
+      const scan = state.queue.find(item => item.id === id)
       if (!scan) throw new UserError(409, 'Dieser Scan ist schon zugeordnet.')
-      if (scan.pages === null) throw new UserError(409, 'Geschützte oder beschädigte PDFs können nicht gedreht werden.')
-      if (page !== undefined && !(Number.isInteger(page) && Number(page) >= 1 && Number(page) <= scan.pages)) {
-        throw new UserError(400, `page must be from 1 to ${scan.pages}.`)
+      const list = Array.isArray(sheets) ? (sheets as Sheet[]) : []
+      const known = new Set(scan.sheets.map(key))
+      if (list.length !== known.size || !list.every(sheet => sheet && [0, 90, 180, 270].includes(sheet.turn) && known.delete(key(sheet)))) {
+        throw new UserError(400, 'sheets must contain every page of the scan once.')
       }
-      for (const part of page === undefined ? flat(scan) : [scan]) {
-        part.turns = Array.from({ length: part.pages ?? 0 }, (_, index) => {
-          const old = part.turns?.[index] ?? 0
-          return page === undefined ? (old + 180) % 360 : page === index + 1 ? (old + 90) % 360 : old
-        })
-      }
+      scan.sheets = list.map(({ file, page, turn }) => ({ file, page, turn }))
     })
   }
 
@@ -235,7 +229,10 @@ export class Inbox {
       this.own(state, session)
       if (!state.last) throw new UserError(409, 'Es gibt nichts rückgängig zu machen.')
       const { action, scan, index = 0, waiting } = state.last
-      if (action === 'append' && waiting) state.queue[index - 1].more!.pop()
+      if (action === 'append' && waiting) {
+        const before = state.queue[index - 1]
+        before.sheets = before.sheets.filter(sheet => !scan.sheets.some(item => item.file === sheet.file))
+      }
       else if (action === 'append') state.docs.at(-1)!.scans.pop()
       else if (action !== 'discard') state.docs.pop()
       state.queue.splice(index, 0, scan)
@@ -276,6 +273,16 @@ export class Inbox {
     })
   }
 
+  /** An unchanged scan stays exactly as it came. */
+  private async build(scans: Scan[]): Promise<Buffer> {
+    const sheets = scans.flatMap(scan => scan.sheets)
+    const first = scans[0].id
+    if (sheets.every((sheet, index) => sheet.file === first && sheet.page === index + 1 && !sheet.turn)) return readFile(this.path(first))
+    const sources = new Map<string, Buffer>()
+    for (const { file } of sheets) if (!sources.has(file)) sources.set(file, await readFile(this.path(file)))
+    return compose(sources, sheets)
+  }
+
   private update(id: string, values: Partial<Job>): Promise<void> {
     return this.change(state => {
       const job = state.jobs.find(item => item.id === id)
@@ -287,12 +294,7 @@ export class Inbox {
   async work(): Promise<void> {
     for (const job of this.state.jobs.filter(item => item.state === 'open')) {
       try {
-        const parts = []
-        for (const scan of job.scans) {
-          const file = await readFile(this.path(scan.id))
-          parts.push(scan.turns?.some(Boolean) ? await rotate(file, scan.turns) : file)
-        }
-        const pdf = parts.length === 1 ? parts[0] : await merge(parts)
+        const pdf = await this.build(job.scans)
         const task = await this.paperless.upload(pdf, `${job.title}.pdf`, job.title, job.type, `Stapelimport von ${job.by}`)
         await this.update(job.id, { state: 'sent', task, sentAt: Date.now() })
       } catch (error) {

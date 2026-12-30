@@ -124,8 +124,14 @@ summary { cursor: pointer; font-weight: 600; }
 .import-current p { margin: 0 0 0.4rem; overflow-wrap: anywhere; }
 /* A portrait page fits between the header and the keys */
 .import-pages { display: flex; flex-wrap: wrap; justify-content: center; gap: 1rem; width: 100%; }
-.import-current .pages { display: contents; }
-.import-current .pages > div { width: min(100%, max(20rem, calc((100vh - 20rem) / 1.414))); }
+.import-current .pages, .sheet { width: min(100%, max(20rem, calc((100vh - 25rem) / 1.414))); }
+.sheet { padding: 0.5rem; border-radius: 10px; border: 3px solid transparent; scroll-margin: 1rem 0 9.5rem; }
+.sheet.selected { border-color: var(--accent); background: #eaf2fb; }
+.page-title select { padding: 0 0.3rem; font-weight: 700; }
+.import { padding-bottom: 3rem; }
+.keys { flex-direction: column; gap: 0.4rem; padding: 0.5rem; }
+.keys > div { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0.5rem; }
+.keys button { padding: 0.3rem 0.7rem; }
 .page-title { display: flex; align-items: center; gap: 0.4rem; margin-bottom: 0.3rem; }
 main:has(.import) { max-width: 1800px; }
 kbd { display: inline-block; min-width: 1.7rem; padding: 0 0.4rem; text-align: center; font: inherit; font-weight: 700; border: 1px solid var(--muted); border-bottom-width: 3px; border-radius: 6px; background: white; color: #1b2027; }
@@ -136,8 +142,8 @@ kbd { display: inline-block; min-width: 1.7rem; padding: 0 0.4rem; text-align: c
   .import-previous .pages { max-width: 8rem; max-height: 12rem; }
   .import-next { display: none; }
   .import { padding-bottom: 6rem; }
-  .keys { gap: 0.4rem; padding: 0.5rem; }
-  .keys button { padding: 0.4rem 0.6rem; }
+  /* No keyboard: every page has its own buttons */
+  .page-keys { display: none !important; }
   .columns { grid-template-columns: 1fr; }
   .upload strong { font-size: 1.1rem; }
 }

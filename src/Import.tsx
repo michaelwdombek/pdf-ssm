@@ -1,18 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, message, type DocType } from './api'
-import { Pages } from './Pages'
+import { Page, Pages, usePdfs } from './Pages'
 
-/** One file, turned as people want it */
-interface Part {
-  id: string
-  turns?: number[]
+/** One page of a file. turn: degrees clockwise */
+interface Sheet {
+  file: string
+  page: number
+  turn: number
 }
 interface Scan {
   id: string
   name: string
+  /** null: protected or damaged */
   pages: number | null
-  /** The scan itself and what was appended to it */
-  parts: Part[]
+  /** In the order people want, also from scans that were appended */
+  sheets: Sheet[]
 }
 interface Job {
   id: string
@@ -27,21 +29,32 @@ export interface ImportState {
   owner: string | null
   waiting: number
   queue: Scan[]
-  previous: { type: DocType; end: Part; pages: number | null } | null
+  previous: { type: DocType; id: string; pages: number | null; end: Sheet[] } | null
   canUndo: boolean
   decided: number
   failed: number
   jobs: Job[]
 }
-type Action = 'back' | 'next' | 'invoice' | 'other' | 'append' | 'discard' | 'turn' | 'undo'
+type Action = 'left' | 'right' | 'flip' | 'back' | 'next' | 'invoice' | 'other' | 'append' | 'discard' | 'turn' | 'undo'
 
-const KEYS: { action: Action; keys: string[]; cap: string; label: string }[] = [
-  { action: 'back', keys: ['arrowleft'], cap: '←', label: 'Zurück' },
-  { action: 'next', keys: ['arrowright'], cap: '→', label: 'Weiter' },
+interface Key {
+  action: Action
+  keys: string[]
+  cap: string
+  label: string
+}
+const PAGE_KEYS: Key[] = [
+  { action: 'left', keys: ['arrowleft'], cap: '←', label: 'Seite zurück' },
+  { action: 'right', keys: ['arrowright'], cap: '→', label: 'Seite weiter' },
+  { action: 'flip', keys: ['f'], cap: 'F', label: 'Seite umdrehen' },
+]
+const SCAN_KEYS: Key[] = [
+  { action: 'back', keys: ['p'], cap: 'P', label: 'Voriger Scan' },
+  { action: 'next', keys: ['n'], cap: 'N', label: 'Nächster Scan' },
   { action: 'invoice', keys: ['r'], cap: 'R', label: 'Rechnung' },
   { action: 'other', keys: ['s'], cap: 'S', label: 'Sonstiges' },
   { action: 'append', keys: ['a'], cap: 'A', label: 'Zum vorherigen' },
-  { action: 'turn', keys: ['d'], cap: 'D', label: 'Umdrehen' },
+  { action: 'turn', keys: ['d'], cap: 'D', label: 'Alle umdrehen' },
   // Laptops from Apple have no Delete key
   { action: 'discard', keys: ['delete', 'backspace'], cap: 'Entf', label: 'Verwerfen' },
   { action: 'undo', keys: ['z'], cap: 'Z', label: 'Rückgängig' },
@@ -52,6 +65,13 @@ const SESSION = 'import-session'
 const pagesText = (pages: number | null) => (pages === null ? 'geschützt oder beschädigt' : `${pages} ${pages === 1 ? 'Seite' : 'Seiten'}`)
 const scansText = (count: number) => (count === 1 ? '1 Scan wartet' : `${count} Scans warten`)
 const ARIA: Record<string, string> = { '←': 'ArrowLeft', '→': 'ArrowRight', Entf: 'Delete' }
+const sheetKey = ({ file, page }: Sheet) => `${file}:${page}`
+const turned = (sheet: Sheet, by: number): Sheet => ({ ...sheet, turn: (sheet.turn + by) % 360 })
+function moved(sheets: Sheet[], from: number, to: number): Sheet[] {
+  const result = [...sheets]
+  result.splice(to, 0, ...result.splice(from, 1))
+  return result
+}
 const fileUrl = (id: string) => `/api/import/files/${id}`
 
 /** Entry in the library, with a hint about scans that wait. */
@@ -110,31 +130,75 @@ function Jobs({ jobs, onChange }: { jobs: Job[]; onChange: (path: string, body: 
   )
 }
 
-/** All files of a scan, with pages numbered from first to last. */
-function ScanPages({ scan, busy, onTurn }: { scan: Scan; busy: boolean; onTurn: (part: string, page: number) => void }) {
-  const [counts, setCounts] = useState<Record<string, number>>({})
+/** Pages from one or more files. */
+function Sheets({ sheets, children }: { sheets: Sheet[]; children: (index: number, page: ReactNode) => ReactNode }) {
+  const pdfs = usePdfs(sheets.map(sheet => fileUrl(sheet.file)))
+  return sheets.map((sheet, index) => {
+    const pdf = pdfs[fileUrl(sheet.file)]
+    const page =
+      pdf === 'failed' ? (
+        <p className="error">Die Vorschau kann nicht angezeigt werden.</p>
+      ) : pdf ? (
+        <Page pdf={pdf} number={sheet.page} turn={sheet.turn} />
+      ) : (
+        <p className="muted">Vorschau wird geladen …</p>
+      )
+    return <Fragment key={sheetKey(sheet)}>{children(index, page)}</Fragment>
+  })
+}
+
+function ScanPages({ scan, selected, busy, onSelect, onArrange }: {
+  scan: Scan
+  selected: number
+  busy: boolean
+  onSelect: (index: number) => void
+  onArrange: (sheets: Sheet[]) => void
+}) {
+  const box = useRef<HTMLDivElement>(null)
+  const chosen = scan.sheets[selected] && sheetKey(scan.sheets[selected])
+  // Follows the page when it is chosen or moved, but not when the scan appears
+  const last = useRef(`${chosen} ${selected}`)
+  useEffect(() => {
+    if (last.current === `${chosen} ${selected}`) return
+    last.current = `${chosen} ${selected}`
+    box.current?.children[selected]?.scrollIntoView({ block: 'nearest' })
+  }, [chosen, selected])
+
+  if (!scan.sheets.length) return <Pages url={fileUrl(scan.id)} />
   return (
-    <div className="import-pages">
-      {scan.parts.map((part, position) => {
-        const offset = scan.parts.slice(0, position).reduce((sum, item) => sum + (counts[item.id] ?? 0), 0)
-        return (
-          <Pages
-            key={part.id}
-            url={fileUrl(part.id)}
-            turns={part.turns}
-            onCount={count => setCounts(old => ({ ...old, [part.id]: count }))}
-            title={(page, count) => (
-              <div className="page-title">
-                <strong>Seite {offset + page}</strong> <span className="muted">von {scan.pages ?? count}</span>
-                <span className="grow" />
-                <button className="small" disabled={busy} aria-label={`Seite ${offset + page} nach rechts drehen`} onClick={() => onTurn(part.id, page)}>
-                  ↻ Drehen
-                </button>
-              </div>
-            )}
-          />
-        )
-      })}
+    <div className="import-pages" ref={box}>
+      <Sheets sheets={scan.sheets}>
+        {(index, page) => (
+          <div className={`sheet ${index === selected ? 'selected' : ''}`} aria-current={index === selected} onClick={() => onSelect(index)}>
+            <div className="page-title">
+              <strong>Seite</strong>
+              <select
+                aria-label={`Position von Seite ${index + 1}`}
+                value={index}
+                disabled={busy}
+                onChange={event => {
+                  event.target.blur()
+                  onSelect(index)
+                  onArrange(moved(scan.sheets, index, Number(event.target.value)))
+                }}
+              >
+                {scan.sheets.map((_, position) => <option key={position} value={position}>{position + 1}</option>)}
+              </select>
+              <span className="muted">von {scan.sheets.length}</span>
+              <span className="grow" />
+              <button
+                className="small"
+                disabled={busy}
+                aria-label={`Seite ${index + 1} nach rechts drehen`}
+                onClick={() => onArrange(scan.sheets.map((sheet, item) => (item === index ? turned(sheet, 90) : sheet)))}
+              >
+                ↻ 90°
+              </button>
+            </div>
+            {page}
+          </div>
+        )}
+      </Sheets>
     </div>
   )
 }
@@ -147,6 +211,7 @@ export function Import() {
   const [uploading, setUploading] = useState(0)
   const [over, setOver] = useState(false)
   const [shown, setShown] = useState<{ id?: string; index: number }>({ index: 0 })
+  const [chosen, setChosen] = useState('')
   const session = useRef(sessionStorage.getItem(SESSION) ?? undefined)
   const working = useRef(false)
   const latest = useRef(0)
@@ -214,6 +279,9 @@ export function Import() {
   const index = found >= 0 ? found : Math.min(shown.index, queue.length - 1)
   const current = queue[index] as Scan | undefined
   const before = queue[index - 1] as Scan | undefined
+  const sheets = current?.sheets ?? []
+  // The page that the page keys work on, the first one until people choose another
+  const selected = Math.max(0, sheets.findIndex(sheet => sheetKey(sheet) === chosen))
   // Stay on it, whatever else arrives
   useEffect(() => {
     if (current && (current.id !== shown.id || index !== shown.index)) setShown({ id: current.id, index })
@@ -227,12 +295,18 @@ export function Import() {
       if (!state?.mine) return false
       if (action === 'back') return index > 0
       if (action === 'next') return index < state.queue.length - 1
+      if (action === 'left') return selected > 0
+      if (action === 'right') return selected < (current?.sheets.length ?? 0) - 1
       if (busy) return false
       if (action === 'undo') return state.canUndo
-      if (action === 'turn') return !!current && current.pages !== null
+      if (action === 'turn' || action === 'flip') return !!current && current.pages !== null
       return !!current && (action !== 'append' || (current.pages !== null && !!(before ?? state.previous) && (before ?? state.previous)!.pages !== null))
     },
-    [state, busy, current, before, index],
+    [state, busy, current, before, index, selected],
+  )
+  const arrange = useCallback(
+    (scan: Scan, next: Sheet[]) => void change('/import/arrange', { scan: scan.id, sheets: next }),
+    [change],
   )
   const act = useCallback(
     async (action: Action) => {
@@ -241,6 +315,12 @@ export function Import() {
       if (action === 'back' || action === 'next') {
         const target = index + (action === 'next' ? 1 : -1)
         setShown({ id: scans[target].id, index: target })
+      } else if (action === 'left' || action === 'right') {
+        setChosen(sheetKey(current!.sheets[selected + (action === 'right' ? 1 : -1)]))
+      } else if (action === 'flip') {
+        arrange(current!, current!.sheets.map((sheet, item) => (item === selected ? turned(sheet, 180) : sheet)))
+      } else if (action === 'turn') {
+        arrange(current!, current!.sheets.map(sheet => turned(sheet, 180)))
       } else if (action === 'undo') {
         // Show what came back
         const result = await change('/import/undo')
@@ -250,24 +330,30 @@ export function Import() {
         // The document that both are part of now still needs a decision
         if (await change('/import/decide', { scan: current!.id, action })) setShown({ id: before.id, index: index - 1 })
       }
-      else if (action === 'turn') void change('/import/turn', { scan: current!.id })
       else void change('/import/decide', { scan: current!.id, action })
     },
-    [possible, change, state, current, before, index],
+    [possible, change, arrange, state, current, before, index, selected],
   )
 
   useEffect(() => {
     const pressed = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
       if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select')) return
-      const found = KEYS.find(item => item.keys.includes(event.key.toLowerCase()))
+      if (/^[1-9]$/.test(event.key)) {
+        const position = Number(event.key) - 1
+        if (busy || !current || position === selected || position >= current.sheets.length) return
+        setChosen(sheetKey(current.sheets[selected]))
+        arrange(current, moved(current.sheets, selected, position))
+        return
+      }
+      const found = [...PAGE_KEYS, ...SCAN_KEYS].find(item => item.keys.includes(event.key.toLowerCase()))
       if (!found) return
       event.preventDefault()
       void act(found.action)
     }
     window.addEventListener('keydown', pressed)
     return () => window.removeEventListener('keydown', pressed)
-  }, [act])
+  }, [act, arrange, busy, current, selected])
 
   async function add(files: File[]) {
     const sorted = [...files].sort((a, b) => a.name.localeCompare(b.name, 'de', { numeric: true }))
@@ -315,8 +401,14 @@ export function Import() {
   }
 
   const previous = before
-    ? { label: 'Noch nicht zugeordnet', end: before.parts.at(-1)!, pages: before.pages }
-    : state.previous && { label: TYPES[state.previous.type], end: state.previous.end, pages: state.previous.pages }
+    ? { label: 'Noch nicht zugeordnet', id: before.id, end: before.sheets.slice(-2), pages: before.pages }
+    : state.previous && { label: TYPES[state.previous.type], id: state.previous.id, end: state.previous.end, pages: state.previous.pages }
+
+  const button = ({ action, cap, label }: Key) => (
+    <button key={action} disabled={!possible(action)} aria-keyshortcuts={ARIA[cap] ?? cap} onClick={() => void act(action)}>
+      <kbd>{cap}</kbd> {label}
+    </button>
+  )
 
   return (
     <div
@@ -363,12 +455,20 @@ export function Import() {
           {previous ? (
             <>
               <span className="muted">{previous.label}, {pagesText(previous.pages)}</span>
-              <Pages
-                key={previous.end.id}
-                url={fileUrl(previous.end.id)}
-                turns={previous.end.turns}
-                title={(page, count) => <span className="page-title">Seite {(previous.pages ?? count) - count + page}</span>}
-              />
+              {previous.end.length ? (
+                <div className="pages">
+                  <Sheets sheets={previous.end}>
+                    {(item, page) => (
+                      <div>
+                        <span className="page-title">Seite {previous.pages! - previous.end.length + item + 1}</span>
+                        {page}
+                      </div>
+                    )}
+                  </Sheets>
+                </div>
+              ) : (
+                <Pages key={previous.id} url={fileUrl(previous.id)} />
+              )}
             </>
           ) : (
             <span className="muted">Noch keins</span>
@@ -382,7 +482,13 @@ export function Import() {
                 <p>
                   <strong>{scan.name}</strong> <span className="muted">{pagesText(scan.pages)} · Scan {index + 1} von {queue.length}</span>
                 </p>
-                <ScanPages scan={scan} busy={busy} onTurn={(part, page) => void change('/import/turn', { scan: part, page })} />
+                <ScanPages
+                  scan={scan}
+                  selected={scan === current ? selected : 0}
+                  busy={busy}
+                  onSelect={item => setChosen(sheetKey(scan.sheets[item]))}
+                  onArrange={next => arrange(scan, next)}
+                />
               </div>
             ))
           ) : (
@@ -404,12 +510,12 @@ export function Import() {
       </div>
       {state.failed > 0 && <Jobs jobs={state.jobs.filter(job => job.state === 'failed')} onChange={(path, body) => void change(path, body)} />}
 
-      <div className="bar keys" role="toolbar" aria-label="Zuordnen">
-        {KEYS.map(({ action, cap, label }) => (
-          <button key={action} disabled={!possible(action)} aria-keyshortcuts={ARIA[cap] ?? cap} onClick={() => void act(action)}>
-            <kbd>{cap}</kbd> {label}
-          </button>
-        ))}
+      <div className="bar keys">
+        <div className="page-keys" role="toolbar" aria-label="Seite">
+          {PAGE_KEYS.map(button)}
+          <span className={sheets.length > 1 ? '' : 'muted'}><kbd>1</kbd>–<kbd>9</kbd> Seite an Position</span>
+        </div>
+        <div role="toolbar" aria-label="Scan">{SCAN_KEYS.map(button)}</div>
       </div>
     </div>
   )
