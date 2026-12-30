@@ -1,4 +1,5 @@
 import { groupDocuments, Originals, PartLabel, SplitSource } from './DocumentGroup'
+import { ImportLink } from './Import'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, formatDate, formatMoney, isForeign, languageName, message, upload, type Doc, type DocType } from './api'
 
@@ -188,6 +189,7 @@ export function Library() {
         <UploadButton label="Rechnung hochladen" hint="PDF oder Foto" onFiles={files => void add(files, 'invoice')} />
         <UploadButton label="Sonstiges hochladen" hint="Notizen, Briefe, Lieferscheine" onFiles={files => void add(files, 'other')} />
       </section>
+      <ImportLink />
       {jobs.length > 0 && (
         <ul className="jobs" aria-live="polite">
           {jobs.map(job => (

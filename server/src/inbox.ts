@@ -1,0 +1,295 @@
+import { randomUUID } from 'node:crypto'
+import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { FastifyBaseLogger } from 'fastify'
+import { UserError } from './errors.js'
+import type { DocType, Paperless } from './paperless.js'
+import { merge, pageCount } from './pdf.js'
+
+export const ACTIONS = ['invoice', 'other', 'append', 'discard'] as const
+export type Action = (typeof ACTIONS)[number]
+
+interface Scan {
+  id: string
+  name: string
+  /** null: protected or damaged, can't be joined with others */
+  pages: number | null
+}
+interface Decided {
+  type: DocType
+  scans: Scan[]
+  by: string
+}
+interface Job {
+  id: string
+  title: string
+  type: DocType
+  scans: Scan[]
+  by: string
+  state: 'open' | 'sent' | 'done' | 'duplicate' | 'failed'
+  task?: string
+  sentAt?: number
+  document?: number
+  message?: string
+}
+interface State {
+  session: { id: string; name: string } | null
+  /** Not decided yet, the oldest first */
+  queue: Scan[]
+  /** Decided, but not sent: the next decision can still append to the last one or be undone */
+  docs: Decided[]
+  last: { action: Action; scan: Scan } | null
+  jobs: Job[]
+  /** For the titles: batch-20261230-001 */
+  counter: { day: string; number: number }
+}
+
+const IDLE = 60 * 60 * 1000
+const TASK_LIMIT = 6 * 60 * 60 * 1000
+const INTERVAL = 2000
+
+const today = (now = new Date()) =>
+  `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
+
+const files = (state: State) =>
+  new Set([...state.queue, ...state.docs.flatMap(doc => doc.scans), ...state.jobs.flatMap(job => job.scans), ...(state.last ? [state.last.scan] : [])].map(scan => scan.id))
+
+/** Moves decided documents to the jobs. keep: how many of the newest ones stay. */
+function send(state: State, keep: number): void {
+  while (state.docs.length > keep) {
+    const day = today()
+    if (state.counter.day !== day) state.counter = { day, number: 0 }
+    const title = `batch-${day}-${String(++state.counter.number).padStart(3, '0')}`
+    state.jobs.push({ id: randomUUID(), title, ...state.docs.shift()!, state: 'open' })
+  }
+}
+
+/** Scans that wait for a decision of a person. Everything is on disk, so a restart loses nothing. */
+export class Inbox {
+  private state: State = { session: null, queue: [], docs: [], last: null, jobs: [], counter: { day: '', number: 0 } }
+  private dir: string
+  private lock: Promise<unknown> = Promise.resolve()
+  private active = Date.now()
+  private timer?: NodeJS.Timeout
+  private stopped = false
+
+  constructor(
+    storageRoot: string,
+    private paperless: Pick<Paperless, 'upload' | 'task'>,
+    private log: Pick<FastifyBaseLogger, 'warn'>,
+  ) {
+    this.dir = join(storageRoot, 'inbox')
+  }
+
+  private get index() {
+    return join(this.dir, 'index.json')
+  }
+  private path(id: string) {
+    return join(this.dir, `${id}.pdf`)
+  }
+
+  async setup(): Promise<void> {
+    await mkdir(this.dir, { recursive: true, mode: 0o700 })
+    try {
+      this.state = JSON.parse(await readFile(this.index, 'utf-8')) as State
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      return
+    }
+    // Left over if the server stopped between two steps
+    const known = files(this.state)
+    for (const name of await readdir(this.dir)) {
+      if (name.endsWith('.pdf') && !known.has(name.slice(0, -4))) await unlink(join(this.dir, name))
+    }
+  }
+
+  /** One change after the other. Files that nothing refers to any more are deleted. */
+  private change<T>(action: (state: State) => T): Promise<T> {
+    const run = this.lock.then(async () => {
+      const next = structuredClone(this.state)
+      const result = action(next)
+      await writeFile(`${this.index}.new`, JSON.stringify(next), { mode: 0o600 })
+      await rename(`${this.index}.new`, this.index)
+      const before = files(this.state)
+      this.state = next
+      const after = files(next)
+      for (const id of before) {
+        if (!after.has(id)) await unlink(this.path(id)).catch(error => this.log.warn(`Scan ${id} was not deleted: ${String(error)}`))
+      }
+      return result
+    })
+    this.lock = run.catch(() => undefined)
+    return run
+  }
+
+  private own(state: State, session: unknown): { id: string; name: string } {
+    if (!state.session || state.session.id !== session) throw new UserError(409, 'Dieser Stapelimport wurde beendet oder von jemand anderem übernommen.')
+    this.active = Date.now()
+    return state.session
+  }
+
+  view(session?: unknown) {
+    const { queue, docs, jobs, last } = this.state
+    const previous = docs.at(-1)
+    return {
+      mine: !!this.state.session && this.state.session.id === session,
+      owner: this.state.session?.name ?? null,
+      waiting: queue.length,
+      queue: queue.slice(0, 6),
+      previous: previous
+        ? { type: previous.type, scan: previous.scans.at(-1)!.id, pages: previous.scans.reduce((sum, scan) => sum + (scan.pages ?? 1), 0) }
+        : null,
+      canAppend: !!previous && [...previous.scans, ...queue.slice(0, 1)].every(scan => scan.pages !== null),
+      canUndo: !!last,
+      decided: docs.length + jobs.length,
+      failed: jobs.filter(job => job.state === 'failed').length,
+      jobs: jobs.map(({ id, title, type, state, document, message }) => ({ id, title, type, state, document, message })),
+    }
+  }
+
+  async add(name: string, bytes: Buffer): Promise<void> {
+    if (!bytes.subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new UserError(400, 'Der Stapelimport nimmt nur PDF-Dateien an.')
+    const scan: Scan = { id: randomUUID(), name: name.slice(0, 120), pages: await pageCount(bytes) }
+    await writeFile(this.path(scan.id), bytes, { mode: 0o600 })
+    await this.change(state => void state.queue.push(scan))
+    this.active = Date.now()
+  }
+
+  file(id: string): Promise<Buffer> {
+    if (!files(this.state).has(id)) throw new UserError(404, 'Diesen Scan gibt es nicht mehr.')
+    return readFile(this.path(id))
+  }
+
+  /** Starts or continues an import. Returns null if somebody else is importing. */
+  open(name: string, session: unknown, takeOver: boolean): Promise<string | null> {
+    return this.change(state => {
+      if (state.session && state.session.id !== session && !takeOver) return null
+      this.active = Date.now()
+      if (state.session?.id === session && state.session) return state.session.id
+      // A new batch starts with an empty list, only problems stay
+      if (!state.session && !state.docs.length) state.jobs = state.jobs.filter(job => job.state !== 'done' && job.state !== 'duplicate')
+      state.session = { id: randomUUID(), name }
+      return state.session.id
+    })
+  }
+
+  decide(session: unknown, id: unknown, action: Action): Promise<void> {
+    return this.change(state => {
+      const { name } = this.own(state, session)
+      const scan = state.queue[0]
+      if (!scan || scan.id !== id) throw new UserError(409, 'Dieser Scan ist schon zugeordnet.')
+      const previous = state.docs.at(-1)
+      if (action === 'append') {
+        if (!previous) throw new UserError(409, 'Es gibt kein vorheriges Dokument.')
+        if ([...previous.scans, scan].some(item => item.pages === null)) {
+          throw new UserError(409, 'Geschützte oder beschädigte PDFs können nicht zusammengefügt werden.')
+        }
+        previous.scans.push(scan)
+      } else if (action !== 'discard') state.docs.push({ type: action, scans: [scan], by: name })
+      state.queue.shift()
+      state.last = { action, scan }
+      // After undoing a new document, the one before it is the last again
+      send(state, action === 'invoice' || action === 'other' ? 2 : 1)
+    })
+  }
+
+  undo(session: unknown): Promise<void> {
+    return this.change(state => {
+      this.own(state, session)
+      if (!state.last) throw new UserError(409, 'Es gibt nichts rückgängig zu machen.')
+      const { action, scan } = state.last
+      if (action === 'append') state.docs.at(-1)!.scans.pop()
+      else if (action !== 'discard') state.docs.pop()
+      state.queue.unshift(scan)
+      state.last = null
+    })
+  }
+
+  finish(session: unknown): Promise<void> {
+    return this.change(state => {
+      this.own(state, session)
+      this.end(state)
+    })
+  }
+
+  private end(state: State): void {
+    send(state, 0)
+    state.last = null
+    state.session = null
+  }
+
+  /** Ends a forgotten import: decided documents are sent, the others keep waiting. */
+  async expire(now = Date.now()): Promise<void> {
+    if (now - this.active < IDLE || (!this.state.session && !this.state.docs.length)) return
+    await this.change(state => this.end(state))
+  }
+
+  retry(): Promise<void> {
+    return this.change(state => {
+      for (const job of state.jobs) if (job.state === 'failed') Object.assign(job, { state: 'open', message: undefined, task: undefined })
+    })
+  }
+
+  dismiss(id: unknown): Promise<void> {
+    return this.change(state => {
+      const job = state.jobs.find(item => item.id === id)
+      if (job?.state !== 'failed') throw new UserError(409, 'Nur Dokumente mit Fehlern können verworfen werden.')
+      state.jobs = state.jobs.filter(item => item !== job)
+    })
+  }
+
+  private update(id: string, values: Partial<Job>): Promise<void> {
+    return this.change(state => {
+      const job = state.jobs.find(item => item.id === id)
+      if (job) Object.assign(job, values)
+    })
+  }
+
+  /** Sends open documents to Paperless and asks what became of the ones sent before. */
+  async work(): Promise<void> {
+    for (const job of this.state.jobs.filter(item => item.state === 'open')) {
+      try {
+        const parts = []
+        for (const scan of job.scans) parts.push(await readFile(this.path(scan.id)))
+        const pdf = parts.length === 1 ? parts[0] : await merge(parts)
+        const task = await this.paperless.upload(pdf, `${job.title}.pdf`, job.title, job.type, `Stapelimport von ${job.by}`)
+        await this.update(job.id, { state: 'sent', task, sentAt: Date.now() })
+      } catch (error) {
+        this.log.warn(`${job.title} was not sent: ${String(error)}`)
+        await this.update(job.id, {
+          state: 'failed',
+          message: error instanceof UserError ? error.message : 'Das Dokument konnte nicht an Paperless übertragen werden.',
+        })
+      }
+    }
+    for (const job of this.state.jobs.filter(item => item.state === 'sent')) {
+      const result = await this.paperless.task(job.task!)
+      if (result.state === 'done') await this.update(job.id, { state: 'done', document: result.document, scans: [] })
+      else if (result.state === 'failed' && result.duplicate) {
+        // Paperless has exactly this file already
+        await this.update(job.id, { state: 'duplicate', document: result.document, message: result.message, scans: [] })
+      } else if (result.state === 'failed') await this.update(job.id, { state: 'failed', message: result.message })
+      else if (Date.now() - job.sentAt! > TASK_LIMIT) {
+        await this.update(job.id, { state: 'failed', message: 'Paperless hat zu lange nicht geantwortet.' })
+      }
+    }
+  }
+
+  start(): void {
+    const loop = async () => {
+      try {
+        await this.expire()
+        await this.work()
+      } catch (error) {
+        this.log.warn(`Batch import waits: ${String(error)}`)
+      }
+      if (!this.stopped) this.timer = setTimeout(loop, INTERVAL)
+    }
+    void loop()
+  }
+
+  stop(): void {
+    this.stopped = true
+    clearTimeout(this.timer)
+  }
+}

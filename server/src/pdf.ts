@@ -32,6 +32,15 @@ async function load(bytes: Buffer): Promise<PDFDocument> {
   }
 }
 
+/** null if the PDF is protected or damaged. */
+export async function pageCount(bytes: Buffer): Promise<number | null> {
+  try {
+    return (await load(bytes)).getPageCount()
+  } catch {
+    return null
+  }
+}
+
 /** Converts a point of the displayed page (from the top left, in points) to the coordinates of the PDF. */
 function toPdf(page: PDFPage): { width: number; height: number; angle: number; point: (vx: number, vy: number) => { x: number; y: number } } {
   const box = page.getCropBox()

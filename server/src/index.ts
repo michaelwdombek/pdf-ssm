@@ -4,7 +4,7 @@ import { loadRates } from './rates.js'
 import { Worker } from './worker.js'
 
 const config = loadConfig()
-const { app, paperless } = await buildApp(config)
+const { app, paperless, inbox } = await buildApp(config)
 
 // Paperless can take minutes to start after a reboot
 for (;;) {
@@ -20,11 +20,13 @@ for (;;) {
 const worker = new Worker(config, paperless, app.log)
 await app.listen({ port: config.port, host: config.host })
 worker.start()
+inbox.start()
 loadRates(config).catch(error => app.log.warn(`No exchange rates yet: ${String(error)}`))
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => {
     worker.stop()
+    inbox.stop()
     void app.close().then(() => process.exit(0))
   })
 }
