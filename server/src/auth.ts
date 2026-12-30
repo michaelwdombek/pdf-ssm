@@ -19,7 +19,7 @@ declare module 'fastify' {
   }
 }
 
-const same = (a: string, b: string) => timingSafeEqual(Buffer.from(sha256(a)), Buffer.from(sha256(b)))
+export const same = (a: string, b: string) => timingSafeEqual(Buffer.from(sha256(a)), Buffer.from(sha256(b)))
 
 function cleanName(value: unknown): string {
   return typeof value === 'string'

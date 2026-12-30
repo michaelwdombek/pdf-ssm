@@ -12,6 +12,7 @@ import { Inbox } from './inbox.js'
 import { registerImport } from './import.js'
 import { Paperless } from './paperless.js'
 import { registerRoutes } from './routes.js'
+import { registerScanner } from './scanner.js'
 
 const CSP = [
   "default-src 'self'",
@@ -60,6 +61,7 @@ export async function buildApp(config: Config): Promise<{ app: FastifyInstance; 
   registerAuth(app, config)
   registerRoutes(app, config, paperless, assets)
   registerImport(app, inbox)
+  if (config.scannerPassword) await registerScanner(app, config, inbox)
   app.get('/api/health', async () => ({ status: 'ok' }))
   if (config.staticRoot) await app.register(fastifyStatic, { root: resolve(config.staticRoot) })
   return { app, paperless, inbox }
