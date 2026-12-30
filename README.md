@@ -5,6 +5,7 @@ A very simple page (in German) for the documents of a small team, with
 
 - Two big buttons: upload an invoice or anything else (PDF, JPEG, PNG, TIFF, WebP)
 - Batch import for a pile of PDFs: decide for one after the other with a single key
+- Network scanners can send PDFs straight into the batch import (WebDAV)
 - Library with search in names, recognised text and translations, and for rough amounts: `135 €` finds
   everything from 121.50 € to 148.50 €
 - Put stamps, signatures, dates and remarks on a page; the original file is always kept
@@ -22,9 +23,9 @@ certificate.
 ## How it works
 
 ```
-browser, agents -> SignDesk (web page, API, worker) -> Paperless-ngx (files, OCR, search)
-                                                   -> OpenAI-compatible endpoint (optional)
-                                                   -> ECB exchange rates (one public file)
+browser, agents, scanner -> SignDesk (web page, API, worker) -> Paperless-ngx (files, OCR, search)
+                                                            -> OpenAI-compatible endpoint (optional)
+                                                            -> ECB exchange rates (one public file)
 ```
 
 SignDesk is the only client of Paperless; its token never reaches the browser. All document data is
@@ -72,6 +73,38 @@ have to check it.
 More settings with their defaults are in [server/src/config.ts](server/src/config.ts).
 
 Back up Paperless (database and media) and the volume `signdesk-data`.
+
+## Scanner
+
+A network scanner can send its PDFs straight into the batch import. This was written for the Epson
+ES-580W, which uploads by WebDAV. Set `SCANNER_PASSWORD` (at least 12 characters) and restart
+SignDesk; without it, `/scan/` does not exist. The user name is always `scanner`. This login can only
+deliver scans: it cannot read or list anything and does not work for the API.
+
+Scans wait in the batch import, also when nobody has it open. The scanner gets a success message only
+after the scan is stored. Files that are not PDFs or are larger than `MAX_FILE_SIZE_MB` (50) are
+refused, and the scanner reports an error. `/scan/` is not a general WebDAV server: it only answers
+the requests that the scanner needs.
+
+The HTTPS proxy must let the methods `LOCK` and `UNLOCK` through and allow request bodies of 50 MB.
+Set `TRUST_PROXY`, otherwise wrong passwords from any client can block the scanner for a minute.
+
+In the Web Config of the scanner, add a contact under Scan > Contacts:
+
+| Field | Value |
+|---|---|
+| Type | SharePoint(WebDAV) |
+| Connection | HTTPS |
+| Save to | `https://<host>/scan/` |
+| User name, password | `scanner` and `SCANNER_PASSWORD` |
+| Proxy server | Do not use |
+| Certificate Validation | On |
+
+The scanner must trust the certificate of the HTTPS proxy. If it comes from an internal CA, import the
+certificate of that CA into the scanner first.
+
+Switch "skip blank pages" off in the scanner if you want to use "Alle 2 Seiten trennen": a missing
+back page would shift all the pages after it. About 40 sheets scanned on both sides fit into 50 MB.
 
 ## Agents
 

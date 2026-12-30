@@ -39,6 +39,12 @@ function days(name: string, fallback: number): number {
   return value
 }
 
+function scannerPassword(): string {
+  const value = process.env.SCANNER_PASSWORD ?? ''
+  if (value && value.length < 12) throw new Error('SCANNER_PASSWORD must have at least 12 characters')
+  return value
+}
+
 export function loadConfig() {
   return {
     port: Number(process.env.PORT ?? 3001),
@@ -46,6 +52,8 @@ export function loadConfig() {
     // Address of the proxy in front (comma-separated, networks allowed), for the client address in the login limit
     trustProxy: process.env.TRUST_PROXY || false,
     appPassword: required('APP_PASSWORD'),
+    // For a network scanner that delivers to /scan/ by WebDAV. Empty: switched off.
+    scannerPassword: scannerPassword(),
     sessionSecret: required('SESSION_SECRET'),
     cookieSecure: process.env.COOKIE_SECURE !== 'false',
     agents: loadAgents(process.env.AGENTS_FILE),

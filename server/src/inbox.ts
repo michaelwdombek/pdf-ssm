@@ -77,6 +77,8 @@ function send(state: State, keep: number): void {
   }
 }
 
+export const isPdf = (bytes: Buffer) => bytes.subarray(0, 5).equals(Buffer.from('%PDF-'))
+
 /** Scans that wait for a decision of a person. Everything is on disk, so a restart loses nothing. */
 export class Inbox {
   private state: State = { session: null, queue: [], docs: [], last: null, jobs: [], counter: { day: '', number: 0 } }
@@ -166,7 +168,7 @@ export class Inbox {
   }
 
   async add(name: string, bytes: Buffer): Promise<void> {
-    if (!bytes.subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new UserError(400, 'Der Stapelimport nimmt nur PDF-Dateien an.')
+    if (!isPdf(bytes)) throw new UserError(400, 'Der Stapelimport nimmt nur PDF-Dateien an.')
     const id = randomUUID()
     const count = (await pageCount(bytes)) ?? 0
     const sheets = Array.from({ length: count }, (_, index) => ({ file: id, page: index + 1, turn: 0 }))
