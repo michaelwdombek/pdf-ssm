@@ -51,7 +51,7 @@ The batch import takes PDFs only. Scans wait on the server until a person decide
 of the document before, or discard. Pages that lie upside down can be turned. The last decision can be undone, so a document is sent to
 Paperless one or two decisions later, or when the import ends. Titles are `batch-YYYYMMDD-NNN`, numbered for
 each day (time zone of the container). One person imports at a time, others can take over. After an hour
-without activity the import ends; scans without a decision keep waiting. Agents cannot use it.
+without activity the import ends; scans without a decision keep waiting. Scans can be viewed, joined and decided in any order. Agents cannot use it.
 
 The worker handles new documents one after the other. If the model is offline, they wait. An amount
 is only taken over if it is in the text of the document, but it can still be the wrong one: people

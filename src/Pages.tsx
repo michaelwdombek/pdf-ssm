@@ -47,9 +47,11 @@ function Page({ pdf, number, turn = 0, children }: { pdf: pdfjs.PDFDocumentProxy
   )
 }
 
-export function Pages({ url, turns, title, overlay, between }: { url: string; turns?: number[]; title?: (page: number, count: number) => ReactNode; overlay?: (page: number) => ReactNode; between?: (page: number) => ReactNode }) {
+export function Pages({ url, turns, title, onCount, overlay, between }: { url: string; turns?: number[]; title?: (page: number, count: number) => ReactNode; onCount?: (count: number) => void; overlay?: (page: number) => ReactNode; between?: (page: number) => ReactNode }) {
   const [pdf, setPdf] = useState<pdfjs.PDFDocumentProxy>()
   const [failed, setFailed] = useState(false)
+  const counted = useRef(onCount)
+  counted.current = onCount
 
   useEffect(() => {
     setFailed(false)
@@ -61,7 +63,9 @@ export function Pages({ url, turns, title, overlay, between }: { url: string; tu
       GlobalWorkerOptions.workerSrc = workerUrl
       task = getDocument({ url })
       const document = await task.promise
-      if (!cancelled) setPdf(document)
+      if (cancelled) return
+      setPdf(document)
+      counted.current?.(document.numPages)
     }
     load().catch(() => {
       if (!cancelled) setFailed(true)

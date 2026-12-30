@@ -2,11 +2,17 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, message, type DocType } from './api'
 import { Pages } from './Pages'
 
+/** One file, turned as people want it */
+interface Part {
+  id: string
+  turns?: number[]
+}
 interface Scan {
   id: string
   name: string
   pages: number | null
-  turns?: number[]
+  /** The scan itself and what was appended to it */
+  parts: Part[]
 }
 interface Job {
   id: string
@@ -21,16 +27,17 @@ export interface ImportState {
   owner: string | null
   waiting: number
   queue: Scan[]
-  previous: { type: DocType; scan: string; turns?: number[]; pages: number } | null
-  canAppend: boolean
+  previous: { type: DocType; end: Part; pages: number | null } | null
   canUndo: boolean
   decided: number
   failed: number
   jobs: Job[]
 }
-type Action = 'invoice' | 'other' | 'append' | 'discard' | 'turn' | 'undo'
+type Action = 'back' | 'next' | 'invoice' | 'other' | 'append' | 'discard' | 'turn' | 'undo'
 
 const KEYS: { action: Action; keys: string[]; cap: string; label: string }[] = [
+  { action: 'back', keys: ['arrowleft'], cap: '←', label: 'Zurück' },
+  { action: 'next', keys: ['arrowright'], cap: '→', label: 'Weiter' },
   { action: 'invoice', keys: ['r'], cap: 'R', label: 'Rechnung' },
   { action: 'other', keys: ['s'], cap: 'S', label: 'Sonstiges' },
   { action: 'append', keys: ['a'], cap: 'A', label: 'Zum vorherigen' },
@@ -44,6 +51,7 @@ const SESSION = 'import-session'
 
 const pagesText = (pages: number | null) => (pages === null ? 'geschützt oder beschädigt' : `${pages} ${pages === 1 ? 'Seite' : 'Seiten'}`)
 const scansText = (count: number) => (count === 1 ? '1 Scan wartet' : `${count} Scans warten`)
+const ARIA: Record<string, string> = { '←': 'ArrowLeft', '→': 'ArrowRight', Entf: 'Delete' }
 const fileUrl = (id: string) => `/api/import/files/${id}`
 
 /** Entry in the library, with a hint about scans that wait. */
@@ -102,6 +110,35 @@ function Jobs({ jobs, onChange }: { jobs: Job[]; onChange: (path: string, body: 
   )
 }
 
+/** All files of a scan, with pages numbered from first to last. */
+function ScanPages({ scan, busy, onTurn }: { scan: Scan; busy: boolean; onTurn: (part: string, page: number) => void }) {
+  const [counts, setCounts] = useState<Record<string, number>>({})
+  return (
+    <div className="import-pages">
+      {scan.parts.map((part, position) => {
+        const offset = scan.parts.slice(0, position).reduce((sum, item) => sum + (counts[item.id] ?? 0), 0)
+        return (
+          <Pages
+            key={part.id}
+            url={fileUrl(part.id)}
+            turns={part.turns}
+            onCount={count => setCounts(old => ({ ...old, [part.id]: count }))}
+            title={(page, count) => (
+              <div className="page-title">
+                <strong>Seite {offset + page}</strong> <span className="muted">von {scan.pages ?? count}</span>
+                <span className="grow" />
+                <button className="small" disabled={busy} aria-label={`Seite ${offset + page} nach rechts drehen`} onClick={() => onTurn(part.id, page)}>
+                  ↻ Drehen
+                </button>
+              </div>
+            )}
+          />
+        )
+      })}
+    </div>
+  )
+}
+
 export function Import() {
   const [state, setState] = useState<ImportState>()
   const [phase, setPhase] = useState<'open' | 'finished' | 'expired'>('open')
@@ -109,6 +146,7 @@ export function Import() {
   const [error, setError] = useState('')
   const [uploading, setUploading] = useState(0)
   const [over, setOver] = useState(false)
+  const [shown, setShown] = useState<{ id?: string; index: number }>({ index: 0 })
   const session = useRef(sessionStorage.getItem(SESSION) ?? undefined)
   const working = useRef(false)
   const latest = useRef(0)
@@ -170,28 +208,52 @@ export function Import() {
     return () => clearInterval(timer)
   }, [mine])
 
-  const current = mine ? state?.queue[0] : undefined
+  const queue = mine && state ? state.queue : []
+  const found = queue.findIndex(scan => scan.id === shown.id)
+  // The shown scan was decided: the one that followed takes its place
+  const index = found >= 0 ? found : Math.min(shown.index, queue.length - 1)
+  const current = queue[index] as Scan | undefined
+  const before = queue[index - 1] as Scan | undefined
+  // Stay on it, whatever else arrives
+  useEffect(() => {
+    if (current && (current.id !== shown.id || index !== shown.index)) setShown({ id: current.id, index })
+  }, [current, index, shown])
   useEffect(() => {
     window.scrollTo(0, 0)
   }, [current?.id])
 
   const possible = useCallback(
     (action: Action) => {
-      if (!state?.mine || busy) return false
+      if (!state?.mine) return false
+      if (action === 'back') return index > 0
+      if (action === 'next') return index < state.queue.length - 1
+      if (busy) return false
       if (action === 'undo') return state.canUndo
       if (action === 'turn') return !!current && current.pages !== null
-      return !!current && (action !== 'append' || state.canAppend)
+      return !!current && (action !== 'append' || (current.pages !== null && !!(before ?? state.previous) && (before ?? state.previous)!.pages !== null))
     },
-    [state, busy, current],
+    [state, busy, current, before, index],
   )
   const act = useCallback(
-    (action: Action) => {
+    async (action: Action) => {
       if (!possible(action)) return
-      if (action === 'undo') void change('/import/undo')
+      const scans = state!.queue
+      if (action === 'back' || action === 'next') {
+        const target = index + (action === 'next' ? 1 : -1)
+        setShown({ id: scans[target].id, index: target })
+      } else if (action === 'undo') {
+        // Show what came back
+        const result = await change('/import/undo')
+        const back = result?.queue.findIndex(scan => !scans.some(old => old.id === scan.id)) ?? -1
+        if (back >= 0) setShown({ id: result!.queue[back].id, index: back })
+      } else if (action === 'append' && before) {
+        // The document that both are part of now still needs a decision
+        if (await change('/import/decide', { scan: current!.id, action })) setShown({ id: before.id, index: index - 1 })
+      }
       else if (action === 'turn') void change('/import/turn', { scan: current!.id })
       else void change('/import/decide', { scan: current!.id, action })
     },
-    [possible, change, current],
+    [possible, change, state, current, before, index],
   )
 
   useEffect(() => {
@@ -201,7 +263,7 @@ export function Import() {
       const found = KEYS.find(item => item.keys.includes(event.key.toLowerCase()))
       if (!found) return
       event.preventDefault()
-      act(found.action)
+      void act(found.action)
     }
     window.addEventListener('keydown', pressed)
     return () => window.removeEventListener('keydown', pressed)
@@ -252,6 +314,10 @@ export function Import() {
     )
   }
 
+  const previous = before
+    ? { label: 'Noch nicht zugeordnet', end: before.parts.at(-1)!, pages: before.pages }
+    : state.previous && { label: TYPES[state.previous.type], end: state.previous.end, pages: state.previous.pages }
+
   return (
     <div
       className={`import ${over ? 'over' : ''}`}
@@ -294,14 +360,14 @@ export function Import() {
       <div className="import-columns">
         <section className="import-previous" aria-label="Vorheriges Dokument">
           <strong>Vorheriges</strong>
-          {state.previous ? (
+          {previous ? (
             <>
-              <span className="muted">{TYPES[state.previous.type]}, {pagesText(state.previous.pages)}</span>
+              <span className="muted">{previous.label}, {pagesText(previous.pages)}</span>
               <Pages
-                key={state.previous.scan}
-                url={fileUrl(state.previous.scan)}
-                turns={state.previous.turns}
-                title={(page, count) => <span className="page-title">Seite {state.previous!.pages - count + page}</span>}
+                key={previous.end.id}
+                url={fileUrl(previous.end.id)}
+                turns={previous.end.turns}
+                title={(page, count) => <span className="page-title">Seite {(previous.pages ?? count) - count + page}</span>}
               />
             </>
           ) : (
@@ -310,25 +376,13 @@ export function Import() {
         </section>
         <section className="import-main" aria-label="Aktueller Scan">
           {current ? (
-            // The next one is loaded already, so it appears at once
-            state.queue.slice(0, 2).map((scan, index) => (
-              <div key={scan.id} className="import-current" hidden={index > 0}>
+            // The ones next to it are loaded already, so they appear at once
+            queue.slice(Math.max(0, index - 1), index + 2).map(scan => (
+              <div key={scan.id} className="import-current" hidden={scan !== current}>
                 <p>
-                  <strong>{scan.name}</strong> <span className="muted">{pagesText(scan.pages)}</span>
+                  <strong>{scan.name}</strong> <span className="muted">{pagesText(scan.pages)} · Scan {index + 1} von {queue.length}</span>
                 </p>
-                <Pages
-                  url={fileUrl(scan.id)}
-                  turns={scan.turns}
-                  title={(page, count) => (
-                    <div className="page-title">
-                      <strong>Seite {page}</strong> <span className="muted">von {count}</span>
-                      <span className="grow" />
-                      <button className="small" disabled={busy} aria-label={`Seite ${page} nach rechts drehen`} onClick={() => void change('/import/turn', { scan: scan.id, page })}>
-                        ↻ Drehen
-                      </button>
-                    </div>
-                  )}
-                />
+                <ScanPages scan={scan} busy={busy} onTurn={(part, page) => void change('/import/turn', { scan: part, page })} />
               </div>
             ))
           ) : (
@@ -336,18 +390,23 @@ export function Import() {
           )}
         </section>
         <section className="import-next">
-          <strong>Als Nächstes</strong>
+          <strong>Wartende Scans</strong>
           <ol>
-            {state.queue.slice(1).map(scan => <li key={scan.id}>{scan.name}</li>)}
+            {queue.map((scan, position) => (
+              <li key={scan.id}>
+                <button className="small" aria-current={scan === current} onClick={() => setShown({ id: scan.id, index: position })}>
+                  {scan.name} <span className="muted">{pagesText(scan.pages)}</span>
+                </button>
+              </li>
+            ))}
           </ol>
-          {state.waiting > state.queue.length && <span className="muted">und {state.waiting - state.queue.length} weitere</span>}
         </section>
       </div>
       {state.failed > 0 && <Jobs jobs={state.jobs.filter(job => job.state === 'failed')} onChange={(path, body) => void change(path, body)} />}
 
       <div className="bar keys" role="toolbar" aria-label="Zuordnen">
         {KEYS.map(({ action, cap, label }) => (
-          <button key={action} disabled={!possible(action)} aria-keyshortcuts={cap === 'Entf' ? 'Delete' : cap} onClick={() => act(action)}>
+          <button key={action} disabled={!possible(action)} aria-keyshortcuts={ARIA[cap] ?? cap} onClick={() => void act(action)}>
             <kbd>{cap}</kbd> {label}
           </button>
         ))}

@@ -16,6 +16,8 @@ interface Scan {
   pages: number | null
   /** Degrees clockwise for every page, applied when the document is sent */
   turns?: number[]
+  /** Scans that were appended while this one was still waiting */
+  more?: Scan[]
 }
 interface Decided {
   type: DocType
@@ -36,11 +38,11 @@ interface Job {
 }
 interface State {
   session: { id: string; name: string } | null
-  /** Not decided yet, the oldest first */
+  /** Not decided yet, the oldest first. People can decide in any order. */
   queue: Scan[]
   /** Decided, but not sent: the next decision can still append to the last one or be undone */
   docs: Decided[]
-  last: { action: Action; scan: Scan } | null
+  last: { action: Action; scan: Scan; index?: number; waiting?: boolean } | null
   jobs: Job[]
   /** For the titles: batch-20261230-001 */
   counter: { day: string; number: number }
@@ -53,8 +55,13 @@ const INTERVAL = 2000
 const today = (now = new Date()) =>
   `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
 
+/** A scan with everything that was appended to it, in the order of the pages. */
+const flat = (scan: Scan): Scan[] => [scan, ...(scan.more ?? []).flatMap(flat)]
+const total = (scans: Scan[]) => scans.flatMap(flat).reduce((sum, scan) => sum + (scan.pages ?? 1), 0)
+const damaged = (scans: Scan[]) => scans.flatMap(flat).some(scan => scan.pages === null)
+
 const files = (state: State) =>
-  new Set([...state.queue, ...state.docs.flatMap(doc => doc.scans), ...state.jobs.flatMap(job => job.scans), ...(state.last ? [state.last.scan] : [])].map(scan => scan.id))
+  new Set([...state.queue, ...state.docs.flatMap(doc => doc.scans), ...state.jobs.flatMap(job => job.scans), ...(state.last ? [state.last.scan] : [])].flatMap(flat).map(scan => scan.id))
 
 /** Moves decided documents to the jobs. keep: how many of the newest ones stay. */
 function send(state: State, keep: number): void {
@@ -62,7 +69,8 @@ function send(state: State, keep: number): void {
     const day = today()
     if (state.counter.day !== day) state.counter = { day, number: 0 }
     const title = `batch-${day}-${String(++state.counter.number).padStart(3, '0')}`
-    state.jobs.push({ id: randomUUID(), title, ...state.docs.shift()!, state: 'open' })
+    const doc = state.docs.shift()!
+    state.jobs.push({ id: randomUUID(), title, ...doc, scans: doc.scans.flatMap(flat), state: 'open' })
   }
 }
 
@@ -133,15 +141,20 @@ export class Inbox {
   view(session?: unknown) {
     const { queue, docs, jobs, last } = this.state
     const previous = docs.at(-1)
+    const end = previous?.scans.flatMap(flat).at(-1)
     return {
       mine: !!this.state.session && this.state.session.id === session,
       owner: this.state.session?.name ?? null,
       waiting: queue.length,
-      queue: queue.slice(0, 6),
+      queue: queue.map(scan => ({
+        id: scan.id,
+        name: scan.name,
+        pages: damaged([scan]) ? null : total([scan]),
+        parts: flat(scan).map(({ id, turns }) => ({ id, turns })),
+      })),
       previous: previous
-        ? { type: previous.type, scan: previous.scans.at(-1)!.id, turns: previous.scans.at(-1)!.turns, pages: previous.scans.reduce((sum, scan) => sum + (scan.pages ?? 1), 0) }
+        ? { type: previous.type, end: { id: end!.id, turns: end!.turns }, pages: damaged(previous.scans) ? null : total(previous.scans) }
         : null,
-      canAppend: !!previous && [...previous.scans, ...queue.slice(0, 1)].every(scan => scan.pages !== null),
       canUndo: !!last,
       decided: docs.length + jobs.length,
       failed: jobs.filter(job => job.state === 'failed').length,
@@ -178,37 +191,42 @@ export class Inbox {
   decide(session: unknown, id: unknown, action: Action): Promise<void> {
     return this.change(state => {
       const { name } = this.own(state, session)
-      const scan = state.queue[0]
-      if (!scan || scan.id !== id) throw new UserError(409, 'Dieser Scan ist schon zugeordnet.')
-      const previous = state.docs.at(-1)
+      const index = state.queue.findIndex(item => item.id === id)
+      if (index < 0) throw new UserError(409, 'Dieser Scan ist schon zugeordnet.')
+      const scan = state.queue[index]
+      const before = state.queue[index - 1]
       if (action === 'append') {
+        const previous = before ? [before] : state.docs.at(-1)?.scans
         if (!previous) throw new UserError(409, 'Es gibt kein vorheriges Dokument.')
-        if ([...previous.scans, scan].some(item => item.pages === null)) {
+        if (damaged([...previous, scan])) {
           throw new UserError(409, 'Geschützte oder beschädigte PDFs können nicht zusammengefügt werden.')
         }
-        previous.scans.push(scan)
+        if (before) (before.more ??= []).push(scan)
+        else previous.push(scan)
       } else if (action !== 'discard') state.docs.push({ type: action, scans: [scan], by: name })
-      state.queue.shift()
-      state.last = { action, scan }
+      state.queue.splice(index, 1)
+      state.last = { action, scan, index, waiting: !!before }
       // After undoing a new document, the one before it is the last again
       send(state, action === 'invoice' || action === 'other' ? 2 : 1)
     })
   }
 
-  /** One page by a quarter, or without a page the whole scan upside down. */
+  /** One page of a file by a quarter, or without a page the whole scan and everything appended upside down. */
   turn(session: unknown, id: unknown, page?: unknown): Promise<void> {
     return this.change(state => {
       this.own(state, session)
-      const scan = state.queue[0]
-      if (!scan || scan.id !== id) throw new UserError(409, 'Dieser Scan ist schon zugeordnet.')
+      const scan = state.queue.flatMap(flat).find(item => item.id === id)
+      if (!scan) throw new UserError(409, 'Dieser Scan ist schon zugeordnet.')
       if (scan.pages === null) throw new UserError(409, 'Geschützte oder beschädigte PDFs können nicht gedreht werden.')
       if (page !== undefined && !(Number.isInteger(page) && Number(page) >= 1 && Number(page) <= scan.pages)) {
         throw new UserError(400, `page must be from 1 to ${scan.pages}.`)
       }
-      scan.turns = Array.from({ length: scan.pages }, (_, index) => {
-        const old = scan.turns?.[index] ?? 0
-        return page === undefined ? (old + 180) % 360 : page === index + 1 ? (old + 90) % 360 : old
-      })
+      for (const part of page === undefined ? flat(scan) : [scan]) {
+        part.turns = Array.from({ length: part.pages ?? 0 }, (_, index) => {
+          const old = part.turns?.[index] ?? 0
+          return page === undefined ? (old + 180) % 360 : page === index + 1 ? (old + 90) % 360 : old
+        })
+      }
     })
   }
 
@@ -216,10 +234,11 @@ export class Inbox {
     return this.change(state => {
       this.own(state, session)
       if (!state.last) throw new UserError(409, 'Es gibt nichts rückgängig zu machen.')
-      const { action, scan } = state.last
-      if (action === 'append') state.docs.at(-1)!.scans.pop()
+      const { action, scan, index = 0, waiting } = state.last
+      if (action === 'append' && waiting) state.queue[index - 1].more!.pop()
+      else if (action === 'append') state.docs.at(-1)!.scans.pop()
       else if (action !== 'discard') state.docs.pop()
-      state.queue.unshift(scan)
+      state.queue.splice(index, 0, scan)
       state.last = null
     })
   }

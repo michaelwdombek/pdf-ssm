@@ -116,11 +116,15 @@ summary { cursor: pointer; font-weight: 600; }
 .import-columns { display: grid; grid-template-columns: 11rem minmax(0, 1fr) 11rem; gap: 1.2rem; align-items: start; margin: 0.6rem 0 1rem; }
 .import-previous, .import-next { display: grid; gap: 0.4rem; font-size: 0.9rem; overflow-wrap: anywhere; }
 .import-previous .pages { max-height: 60vh; overflow: auto; }
-.import-next ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 0.3rem; }
+.import-next ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 0.3rem; max-height: 65vh; overflow: auto; }
+.import-next button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+.import-next button .muted { display: block; }
+.import-next [aria-current='true'] { border-color: var(--accent); background: #eaf2fb; font-weight: 600; }
 .import-current { display: grid; justify-items: center; }
 .import-current p { margin: 0 0 0.4rem; overflow-wrap: anywhere; }
 /* A portrait page fits between the header and the keys */
-.import-current .pages { display: flex; flex-wrap: wrap; justify-content: center; width: 100%; max-width: none; }
+.import-pages { display: flex; flex-wrap: wrap; justify-content: center; gap: 1rem; width: 100%; }
+.import-current .pages { display: contents; }
 .import-current .pages > div { width: min(100%, max(20rem, calc((100vh - 20rem) / 1.414))); }
 .page-title { display: flex; align-items: center; gap: 0.4rem; margin-bottom: 0.3rem; }
 main:has(.import) { max-width: 1800px; }
