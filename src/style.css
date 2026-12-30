@@ -110,7 +110,40 @@ summary { cursor: pointer; font-weight: 600; }
 .remove { position: absolute; top: -30px; left: -30px; width: 36px; min-height: 36px; padding: 0; border-radius: 99px; font-size: 16px; }
 .resize { position: absolute; right: -24px; bottom: -24px; width: 28px; height: 28px; border-radius: 99px; background: var(--accent); border: 3px solid white; cursor: nwse-resize; touch-action: none; }
 
+[hidden] { display: none !important; }
+.import-link { text-align: center; }
+.import.over { outline: 3px dashed var(--accent); outline-offset: 6px; }
+.import-columns { display: grid; grid-template-columns: 11rem minmax(0, 1fr) 11rem; gap: 1.2rem; align-items: start; margin: 0.6rem 0 1rem; }
+.import-previous, .import-next { display: grid; gap: 0.4rem; font-size: 0.9rem; overflow-wrap: anywhere; }
+.import-previous .pages { max-height: 60vh; overflow: auto; }
+.import-next ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 0.3rem; max-height: 65vh; overflow: auto; }
+.import-next button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+.import-next button .muted { display: block; }
+.import-next [aria-current='true'] { border-color: var(--accent); background: #eaf2fb; font-weight: 600; }
+.import-current { display: grid; justify-items: center; }
+.import-current p { margin: 0 0 0.4rem; overflow-wrap: anywhere; }
+/* A portrait page fits between the header and the keys */
+.import-pages { display: flex; flex-wrap: wrap; justify-content: center; gap: 1rem; width: 100%; }
+.import-current .pages, .sheet { width: min(100%, max(20rem, calc((100vh - 25rem) / 1.414))); }
+.sheet { padding: 0.5rem; border-radius: 10px; border: 3px solid transparent; scroll-margin: 1rem 0 9.5rem; }
+.sheet.selected { border-color: var(--accent); background: #eaf2fb; }
+.page-title select { padding: 0 0.3rem; font-weight: 700; }
+.import { padding-bottom: 3rem; }
+.keys { flex-direction: column; gap: 0.4rem; padding: 0.5rem; }
+.keys > div { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0.5rem; }
+.keys button { padding: 0.3rem 0.7rem; }
+.page-title { display: flex; align-items: center; gap: 0.4rem; margin-bottom: 0.3rem; }
+main:has(.import) { max-width: 1800px; }
+kbd { display: inline-block; min-width: 1.7rem; padding: 0 0.4rem; text-align: center; font: inherit; font-weight: 700; border: 1px solid var(--muted); border-bottom-width: 3px; border-radius: 6px; background: white; color: #1b2027; }
+
 @media (max-width: 800px) {
+  .import-columns { grid-template-columns: 1fr; }
+  .import-main { order: -1; }
+  .import-previous .pages { max-width: 8rem; max-height: 12rem; }
+  .import-next { display: none; }
+  .import { padding-bottom: 6rem; }
+  /* No keyboard: every page has its own buttons */
+  .page-keys { display: none !important; }
   .columns { grid-template-columns: 1fr; }
   .upload strong { font-size: 1.1rem; }
 }

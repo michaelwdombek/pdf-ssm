@@ -4,6 +4,7 @@ A very simple page (in German) for the documents of a small team, with
 [Paperless-ngx](https://docs.paperless-ngx.com/) hidden behind it.
 
 - Two big buttons: upload an invoice or anything else (PDF, JPEG, PNG, TIFF, WebP)
+- Batch import for a pile of PDFs: decide for one after the other with a single key
 - Library with search in names, recognised text and translations, and for rough amounts: `135 €` finds
   everything from 121.50 € to 148.50 €
 - Put stamps, signatures, dates and remarks on a page; the original file is always kept
@@ -27,7 +28,8 @@ browser, agents -> SignDesk (web page, API, worker) -> Paperless-ngx (files, OCR
 ```
 
 SignDesk is the only client of Paperless; its token never reaches the browser. All document data is
-in Paperless. The volume `/data` only holds stamps, and signatures that people released for agents.
+in Paperless. The volume `/data` only holds stamps, signatures that people released for agents, and
+scans of the batch import until Paperless has them.
 Personal signatures stay in the browser.
 
 | In SignDesk | In Paperless |
@@ -44,6 +46,12 @@ a person marked as done are deleted, `DONE_DELETE_DAYS` (60) days later. Until t
 again. They go to the trash of Paperless, which keeps them for another 30 days
 (`PAPERLESS_EMPTY_TRASH_DELAY`). Agents cannot mark documents as done. So SignDesk is not an archive:
 download what you have to keep.
+
+The batch import takes PDFs only. Scans wait on the server until a person decides: invoice, other, part
+of the document before, or discard. Pages can be turned and put into another order, and scans can be split. The last decision can be undone, so a document is sent to
+Paperless one or two decisions later, or when the import ends. Titles are `batch-YYYYMMDD-NNN`, numbered for
+each day (time zone of the container). One person imports at a time, others can take over. After an hour
+without activity the import ends; scans without a decision keep waiting. Scans can be viewed, joined and decided in any order. Agents cannot use it.
 
 The worker handles new documents one after the other. If the model is offline, they wait. An amount
 is only taken over if it is in the text of the document, but it can still be the wrong one: people

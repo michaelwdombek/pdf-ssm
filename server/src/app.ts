@@ -8,6 +8,8 @@ import { Assets } from './assets.js'
 import { cookieSecret, registerAuth } from './auth.js'
 import type { Config } from './config.js'
 import { UserError } from './errors.js'
+import { Inbox } from './inbox.js'
+import { registerImport } from './import.js'
 import { Paperless } from './paperless.js'
 import { registerRoutes } from './routes.js'
 
@@ -23,7 +25,7 @@ const CSP = [
   "base-uri 'none'",
 ].join('; ')
 
-export async function buildApp(config: Config): Promise<{ app: FastifyInstance; paperless: Paperless }> {
+export async function buildApp(config: Config): Promise<{ app: FastifyInstance; paperless: Paperless; inbox: Inbox }> {
   const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' }, trustProxy: config.trustProxy })
   const maxBytes = config.maxFileSizeMb * 1024 * 1024
 
@@ -52,10 +54,13 @@ export async function buildApp(config: Config): Promise<{ app: FastifyInstance; 
   const paperless = new Paperless(config)
   const assets = new Assets(config.storageRoot)
   await assets.setup()
+  const inbox = new Inbox(config.storageRoot, paperless, app.log)
+  await inbox.setup()
 
   registerAuth(app, config)
   registerRoutes(app, config, paperless, assets)
+  registerImport(app, inbox)
   app.get('/api/health', async () => ({ status: 'ok' }))
   if (config.staticRoot) await app.register(fastifyStatic, { root: resolve(config.staticRoot) })
-  return { app, paperless }
+  return { app, paperless, inbox }
 }

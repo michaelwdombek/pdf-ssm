@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, message } from './api'
 import { DocumentPage } from './DocumentPage'
+import { Import } from './Import'
 import { Library } from './Library'
 import { StampEditor } from './StampEditor'
 
@@ -69,7 +70,7 @@ export function App() {
         <button onClick={() => api('POST', '/logout').finally(() => setName(null))}>Abmelden</button>
       </header>
       <main>
-        {id && action ? <StampEditor key={id} id={Number(id)} /> : id ? <DocumentPage key={id} id={Number(id)} /> : <Library />}
+        {path === '/import' ? <Import /> : id && action ? <StampEditor key={id} id={Number(id)} /> : id ? <DocumentPage key={id} id={Number(id)} /> : <Library />}
       </main>
     </>
   )

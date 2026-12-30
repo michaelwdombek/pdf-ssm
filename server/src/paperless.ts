@@ -265,7 +265,7 @@ export class Paperless {
     return this.json<string>('POST', 'documents/post_document/', form)
   }
 
-  async task(id: string): Promise<{ state: 'working' | 'done' | 'failed'; document?: number; message?: string }> {
+  async task(id: string): Promise<{ state: 'working' | 'done' | 'failed'; document?: number; message?: string; duplicate?: boolean }> {
     const answer = await this.json<{ results: Record<string, unknown>[] }>(
       'GET',
       `tasks/?task_id=${encodeURIComponent(id)}`,
@@ -275,11 +275,12 @@ export class Paperless {
     const related = (task?.related_document_ids as number[] | undefined)?.[0]
     if (status === 'success') return { state: 'done', document: related }
     if (status === 'failure' || status === 'revoked') {
-      const raw = JSON.stringify(task)
+      const duplicate = /duplicate/i.test(JSON.stringify(task))
       return {
         state: 'failed',
         document: related,
-        message: /duplicate/i.test(raw)
+        duplicate,
+        message: duplicate
           ? 'Dieses Dokument ist schon vorhanden, vielleicht bei den erledigten.'
           : 'Die Datei konnte nicht verarbeitet werden.',
       }
