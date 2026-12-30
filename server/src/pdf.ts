@@ -101,13 +101,16 @@ export interface Sheet {
 /** Puts pages of one or more files into a new PDF, in the given order. */
 export async function compose(files: Map<string, Buffer>, sheets: Sheet[]): Promise<Buffer> {
   const result = await PDFDocument.create()
-  const pages = new Map<string, PDFPage[]>()
+  const pages = new Map<string, PDFPage>()
   for (const [id, bytes] of files) {
     const source = await load(bytes)
-    pages.set(id, await result.copyPages(source, source.getPageIndices()))
+    // Only these pages: everything that is copied ends up in the file, even if it is never shown
+    const wanted = sheets.filter(sheet => sheet.file === id).map(sheet => sheet.page)
+    const copies = await result.copyPages(source, wanted.map(page => page - 1))
+    copies.forEach((copy, index) => pages.set(`${id}:${wanted[index]}`, copy))
   }
   for (const { file, page, turn } of sheets) {
-    const copy = pages.get(file)![page - 1]
+    const copy = pages.get(`${file}:${page}`)!
     copy.setRotation(degrees((copy.getRotation().angle + turn + 360) % 360))
     result.addPage(copy)
   }

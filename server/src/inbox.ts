@@ -38,7 +38,7 @@ interface State {
   queue: Scan[]
   /** Decided, but not sent: the next decision can still append to the last one or be undone */
   docs: Decided[]
-  last: { action: Action; scan: Scan; index?: number; waiting?: boolean } | null
+  last: { action: Action | 'split'; scan: Scan; index?: number; waiting?: boolean; parts?: number } | null
   jobs: Job[]
   /** For the titles: batch-20261230-001 */
   counter: { day: string; number: number }
@@ -54,8 +54,16 @@ const today = (now = new Date()) =>
 const files = (state: State) =>
   new Set(
     [...state.queue, ...state.docs.flatMap(doc => doc.scans), ...state.jobs.flatMap(job => job.scans), ...(state.last ? [state.last.scan] : [])]
-      .flatMap(scan => [scan.id, ...scan.sheets.map(sheet => sheet.file)]),
+      // A damaged scan has no pages, but its file has the same id
+      .flatMap(scan => (scan.sheets.length ? scan.sheets.map(sheet => sheet.file) : [scan.id])),
   )
+
+/** "scan.pdf (Seite 3-4)", with the page numbers of the file */
+function partName(name: string, sheets: Sheet[]): string {
+  const pages = sheets.map(sheet => sheet.page)
+  const [from, to] = [Math.min(...pages), Math.max(...pages)]
+  return `${name.replace(/ \(Seite [\d-]+\)$/, '')} (Seite ${from === to ? from : `${from}-${to}`})`
+}
 
 const key = ({ file, page }: Sheet) => `${file}:${page}`
 
@@ -224,18 +232,41 @@ export class Inbox {
     })
   }
 
+  /** starts: position of the first page of every part after the first one, like split() for documents. */
+  split(session: unknown, id: unknown, starts: unknown): Promise<void> {
+    return this.change(state => {
+      this.own(state, session)
+      const index = state.queue.findIndex(item => item.id === id)
+      if (index < 0) throw new UserError(409, 'Dieser Scan ist schon zugeordnet.')
+      const scan = state.queue[index]
+      const count = scan.sheets.length
+      const borders = Array.isArray(starts) ? [...new Set(starts as number[])].sort((a, b) => a - b) : []
+      if (!borders.length || !borders.every(start => Number.isInteger(start) && start >= 2 && start <= count)) {
+        throw new UserError(400, `starts must be a list of positions from 2 to ${count}.`)
+      }
+      const parts = [1, ...borders].map((start, part) => {
+        const sheets = scan.sheets.slice(start - 1, (borders[part] ?? count + 1) - 1)
+        return { id: part ? randomUUID() : scan.id, name: partName(scan.name, sheets), sheets }
+      })
+      state.queue.splice(index, 1, ...parts)
+      state.last = { action: 'split', scan, index, parts: parts.length }
+      send(state, 1)
+    })
+  }
+
   undo(session: unknown): Promise<void> {
     return this.change(state => {
       this.own(state, session)
       if (!state.last) throw new UserError(409, 'Es gibt nichts rückgängig zu machen.')
-      const { action, scan, index = 0, waiting } = state.last
+      const { action, scan, index = 0, waiting, parts = 0 } = state.last
       if (action === 'append' && waiting) {
         const before = state.queue[index - 1]
-        before.sheets = before.sheets.filter(sheet => !scan.sheets.some(item => item.file === sheet.file))
+        before.sheets = before.sheets.filter(sheet => !scan.sheets.some(item => key(item) === key(sheet)))
       }
       else if (action === 'append') state.docs.at(-1)!.scans.pop()
-      else if (action !== 'discard') state.docs.pop()
-      state.queue.splice(index, 0, scan)
+      else if (action === 'invoice' || action === 'other') state.docs.pop()
+      // The parts are still there, every decision would have replaced state.last
+      state.queue.splice(index, parts, scan)
       state.last = null
     })
   }
@@ -276,8 +307,12 @@ export class Inbox {
   /** An unchanged scan stays exactly as it came. */
   private async build(scans: Scan[]): Promise<Buffer> {
     const sheets = scans.flatMap(scan => scan.sheets)
-    const first = scans[0].id
-    if (sheets.every((sheet, index) => sheet.file === first && sheet.page === index + 1 && !sheet.turn)) return readFile(this.path(first))
+    const first = sheets[0]?.file ?? scans[0].id
+    if (sheets.every((sheet, index) => sheet.file === first && sheet.page === index + 1 && !sheet.turn)) {
+      const bytes = await readFile(this.path(first))
+      // Otherwise it is only the first part of a file that was split
+      if (!sheets.length || (await pageCount(bytes)) === sheets.length) return bytes
+    }
     const sources = new Map<string, Buffer>()
     for (const { file } of sheets) if (!sources.has(file)) sources.set(file, await readFile(this.path(file)))
     return compose(sources, sheets)

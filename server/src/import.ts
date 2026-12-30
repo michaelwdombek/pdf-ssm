@@ -48,6 +48,13 @@ export function registerImport(app: FastifyInstance, inbox: Inbox): void {
     return inbox.view(session)
   })
 
+  app.post<Body>('/api/import/split', async request => {
+    person(request)
+    const { session, scan, starts } = request.body ?? {}
+    await inbox.split(session, scan, starts)
+    return inbox.view(session)
+  })
+
   app.post<Body>('/api/import/undo', async request => {
     person(request)
     await inbox.undo(request.body?.session)

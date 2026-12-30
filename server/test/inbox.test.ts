@@ -18,12 +18,14 @@ async function sample(width: number): Promise<Buffer> {
 async function setup(t: TestContext, scans: number) {
   const root = await mkdtemp(join(tmpdir(), 'inbox-'))
   t.after(() => rm(root, { recursive: true }))
+  const files: Buffer[] = []
   const sent: { title: string; type: string; origin: string; widths: number[]; turns: number[] }[] = []
   const paperless = {
     offline: false,
     result: { state: 'done', document: 7 } as Awaited<ReturnType<ConstructorParameters<typeof Inbox>[1]['task']>>,
     async upload(file: Buffer, _name: string, title: string, type: string, origin: string) {
       if (paperless.offline) throw new Error('offline')
+      files.push(file)
       const pages = (await PDFDocument.load(file)).getPages()
       sent.push({ title, type, origin, widths: pages.map(page => page.getWidth()), turns: pages.map(page => page.getRotation().angle) })
       return `task-${sent.length}`
@@ -44,7 +46,7 @@ async function setup(t: TestContext, scans: number) {
     for (const action of actions) await inbox.decide(session, inbox.view().queue[0].id, action)
   }
   const stored = async () => (await readdir(join(root, 'inbox'))).filter(name => name.endsWith('.pdf')).length
-  return { inbox, session, sent, paperless, create, decide, stored }
+  return { inbox, session, sent, files, paperless, create, decide, stored }
 }
 
 test('documents keep their order, appended pages and numbers', async t => {
@@ -122,6 +124,45 @@ test('scans can be joined and decided in any order', async t => {
   await inbox.finish(session)
   await inbox.work()
   assert.deepEqual(sent.map(doc => [doc.type, doc.widths]), [['other', [404]], ['invoice', [401, 402, 403, 405]]])
+  assert.equal(await stored(), 0)
+})
+
+test('a split scan becomes several documents without foreign pages', async t => {
+  const { inbox, session, sent, files, create, stored } = await setup(t, 0)
+  const pdf = await PDFDocument.create()
+  for (let i = 1; i <= 5; i++) pdf.addPage([400 + i, 600]).drawRectangle({ x: 1, y: 1, width: 1000 + i, height: 1 })
+  const bytes = Buffer.from(await pdf.save())
+  await inbox.add('pile.pdf', bytes)
+  const [whole] = inbox.view().queue
+  const names = () => inbox.view().queue.map(scan => scan.name)
+  for (const wrong of [undefined, [], [1], [6], ['2']]) await assert.rejects(inbox.split(session, whole.id, wrong), /from 2 to 5/)
+  await inbox.split(session, whole.id, [3, 5])
+  assert.deepEqual(names(), ['pile.pdf (Seite 1-2)', 'pile.pdf (Seite 3-4)', 'pile.pdf (Seite 5)'])
+  await inbox.undo(session)
+  assert.deepEqual(inbox.view().queue, [whole])
+
+  await inbox.split(session, whole.id, [3])
+  await inbox.split(session, inbox.view().queue[1].id, [3])
+  assert.deepEqual(names(), ['pile.pdf (Seite 1-2)', 'pile.pdf (Seite 3-4)', 'pile.pdf (Seite 5)'])
+  // Joined again, both parts come from the same file
+  await inbox.decide(session, inbox.view().queue[1].id, 'append')
+  await inbox.undo(session)
+  assert.deepEqual(inbox.view().queue.map(scan => scan.pages), [2, 2, 1])
+  await inbox.decide(session, inbox.view().queue[0].id, 'invoice')
+  await inbox.decide(session, inbox.view().queue[1].id, 'discard')
+  await inbox.finish(session)
+  await inbox.work()
+  assert.deepEqual(sent.map(doc => doc.widths), [[401, 402]])
+  const inside = (await PDFDocument.load(files[0])).context.enumerateIndirectObjects().filter(([, object]) => String(object).includes('/Type /Page\n'))
+  assert.equal(inside.length, 2)
+  // The file is needed for the part that still waits, also after a restart
+  assert.equal(await stored(), 1)
+  assert.deepEqual((await create()).view().queue.map(scan => scan.pages), [2])
+  const next = (await inbox.open('Anna', undefined, false))!
+  await inbox.decide(next, inbox.view().queue[0].id, 'other')
+  await inbox.finish(next)
+  await inbox.work()
+  assert.deepEqual(sent[1].widths, [403, 404])
   assert.equal(await stored(), 0)
 })
 

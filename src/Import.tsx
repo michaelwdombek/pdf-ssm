@@ -35,7 +35,7 @@ export interface ImportState {
   failed: number
   jobs: Job[]
 }
-type Action = 'left' | 'right' | 'flip' | 'back' | 'next' | 'invoice' | 'other' | 'append' | 'discard' | 'turn' | 'undo'
+type Action = 'left' | 'right' | 'flip' | 'split' | 'back' | 'next' | 'invoice' | 'other' | 'append' | 'discard' | 'turn' | 'undo'
 
 interface Key {
   action: Action
@@ -47,6 +47,7 @@ const PAGE_KEYS: Key[] = [
   { action: 'left', keys: ['arrowleft'], cap: '←', label: 'Seite zurück' },
   { action: 'right', keys: ['arrowright'], cap: '→', label: 'Seite weiter' },
   { action: 'flip', keys: ['f'], cap: 'F', label: 'Seite umdrehen' },
+  { action: 'split', keys: ['t'], cap: 'T', label: 'Vor dieser Seite trennen' },
 ]
 const SCAN_KEYS: Key[] = [
   { action: 'back', keys: ['p'], cap: 'P', label: 'Voriger Scan' },
@@ -130,9 +131,10 @@ function Jobs({ jobs, onChange }: { jobs: Job[]; onChange: (path: string, body: 
   )
 }
 
+type Pdfs = ReturnType<typeof usePdfs>
+
 /** Pages from one or more files. */
-function Sheets({ sheets, children }: { sheets: Sheet[]; children: (index: number, page: ReactNode) => ReactNode }) {
-  const pdfs = usePdfs(sheets.map(sheet => fileUrl(sheet.file)))
+function Sheets({ sheets, pdfs, children }: { sheets: Sheet[]; pdfs: Pdfs; children: (index: number, page: ReactNode) => ReactNode }) {
   return sheets.map((sheet, index) => {
     const pdf = pdfs[fileUrl(sheet.file)]
     const page =
@@ -147,12 +149,14 @@ function Sheets({ sheets, children }: { sheets: Sheet[]; children: (index: numbe
   })
 }
 
-function ScanPages({ scan, selected, busy, onSelect, onArrange }: {
+function ScanPages({ scan, pdfs, selected, busy, onSelect, onArrange, onSplit }: {
   scan: Scan
+  pdfs: Pdfs
   selected: number
   busy: boolean
   onSelect: (index: number) => void
   onArrange: (sheets: Sheet[]) => void
+  onSplit: (index: number) => void
 }) {
   const box = useRef<HTMLDivElement>(null)
   const chosen = scan.sheets[selected] && sheetKey(scan.sheets[selected])
@@ -167,7 +171,7 @@ function ScanPages({ scan, selected, busy, onSelect, onArrange }: {
   if (!scan.sheets.length) return <Pages url={fileUrl(scan.id)} />
   return (
     <div className="import-pages" ref={box}>
-      <Sheets sheets={scan.sheets}>
+      <Sheets sheets={scan.sheets} pdfs={pdfs}>
         {(index, page) => (
           <div className={`sheet ${index === selected ? 'selected' : ''}`} aria-current={index === selected} onClick={() => onSelect(index)}>
             <div className="page-title">
@@ -186,6 +190,11 @@ function ScanPages({ scan, selected, busy, onSelect, onArrange }: {
               </select>
               <span className="muted">von {scan.sheets.length}</span>
               <span className="grow" />
+              {index > 0 && (
+                <button className="small" disabled={busy} title="Vor dieser Seite trennen" aria-label={`Vor Seite ${index + 1} trennen`} onClick={() => onSplit(index)}>
+                  ✂
+                </button>
+              )}
               <button
                 className="small"
                 disabled={busy}
@@ -299,6 +308,7 @@ export function Import() {
       if (action === 'right') return selected < (current?.sheets.length ?? 0) - 1
       if (busy) return false
       if (action === 'undo') return state.canUndo
+      if (action === 'split') return selected > 0
       if (action === 'turn' || action === 'flip') return !!current && current.pages !== null
       return !!current && (action !== 'append' || (current.pages !== null && !!(before ?? state.previous) && (before ?? state.previous)!.pages !== null))
     },
@@ -308,6 +318,8 @@ export function Import() {
     (scan: Scan, next: Sheet[]) => void change('/import/arrange', { scan: scan.id, sheets: next }),
     [change],
   )
+  // starts: positions from 1, the first part stays on the screen
+  const split = useCallback((scan: Scan, starts: number[]) => void change('/import/split', { scan: scan.id, starts }), [change])
   const act = useCallback(
     async (action: Action) => {
       if (!possible(action)) return
@@ -319,6 +331,8 @@ export function Import() {
         setChosen(sheetKey(current!.sheets[selected + (action === 'right' ? 1 : -1)]))
       } else if (action === 'flip') {
         arrange(current!, current!.sheets.map((sheet, item) => (item === selected ? turned(sheet, 180) : sheet)))
+      } else if (action === 'split') {
+        split(current!, [selected + 1])
       } else if (action === 'turn') {
         arrange(current!, current!.sheets.map(sheet => turned(sheet, 180)))
       } else if (action === 'undo') {
@@ -332,7 +346,7 @@ export function Import() {
       }
       else void change('/import/decide', { scan: current!.id, action })
     },
-    [possible, change, arrange, state, current, before, index, selected],
+    [possible, change, arrange, split, state, current, before, index, selected],
   )
 
   useEffect(() => {
@@ -354,6 +368,13 @@ export function Import() {
     window.addEventListener('keydown', pressed)
     return () => window.removeEventListener('keydown', pressed)
   }, [act, arrange, busy, current, selected])
+
+  const visible = queue.slice(Math.max(0, index - 1), index + 2)
+  const previous = before
+    ? { label: 'Noch nicht zugeordnet', id: before.id, end: before.sheets.slice(-2), pages: before.pages }
+    : state?.previous && { label: TYPES[state.previous.type], id: state.previous.id, end: state.previous.end, pages: state.previous.pages }
+  // Shared, because the parts of a split scan are in the same file
+  const pdfs = usePdfs([...visible.flatMap(scan => scan.sheets), ...(previous?.end ?? [])].map(sheet => fileUrl(sheet.file)))
 
   async function add(files: File[]) {
     const sorted = [...files].sort((a, b) => a.name.localeCompare(b.name, 'de', { numeric: true }))
@@ -399,10 +420,6 @@ export function Import() {
       </>
     )
   }
-
-  const previous = before
-    ? { label: 'Noch nicht zugeordnet', id: before.id, end: before.sheets.slice(-2), pages: before.pages }
-    : state.previous && { label: TYPES[state.previous.type], id: state.previous.id, end: state.previous.end, pages: state.previous.pages }
 
   const button = ({ action, cap, label }: Key) => (
     <button key={action} disabled={!possible(action)} aria-keyshortcuts={ARIA[cap] ?? cap} onClick={() => void act(action)}>
@@ -457,7 +474,7 @@ export function Import() {
               <span className="muted">{previous.label}, {pagesText(previous.pages)}</span>
               {previous.end.length ? (
                 <div className="pages">
-                  <Sheets sheets={previous.end}>
+                  <Sheets sheets={previous.end} pdfs={pdfs}>
                     {(item, page) => (
                       <div>
                         <span className="page-title">Seite {previous.pages! - previous.end.length + item + 1}</span>
@@ -477,17 +494,28 @@ export function Import() {
         <section className="import-main" aria-label="Aktueller Scan">
           {current ? (
             // The ones next to it are loaded already, so they appear at once
-            queue.slice(Math.max(0, index - 1), index + 2).map(scan => (
+            visible.map(scan => (
               <div key={scan.id} className="import-current" hidden={scan !== current}>
                 <p>
-                  <strong>{scan.name}</strong> <span className="muted">{pagesText(scan.pages)} · Scan {index + 1} von {queue.length}</span>
+                  <strong>{scan.name}</strong> <span className="muted">{pagesText(scan.pages)} · Scan {index + 1} von {queue.length}</span>{' '}
+                  {scan.sheets.length > 2 && (
+                    <button
+                      className="small"
+                      disabled={busy}
+                      onClick={() => split(scan, scan.sheets.map((_, item) => item + 1).filter(start => start > 1 && start % 2 === 1))}
+                    >
+                      Alle 2 Seiten trennen
+                    </button>
+                  )}
                 </p>
                 <ScanPages
                   scan={scan}
+                  pdfs={pdfs}
                   selected={scan === current ? selected : 0}
                   busy={busy}
                   onSelect={item => setChosen(sheetKey(scan.sheets[item]))}
                   onArrange={next => arrange(scan, next)}
+                  onSplit={item => split(scan, [item + 1])}
                 />
               </div>
             ))
