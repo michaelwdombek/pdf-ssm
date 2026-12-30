@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { FastifyBaseLogger } from 'fastify'
 import { UserError } from './errors.js'
 import type { DocType, Paperless } from './paperless.js'
-import { merge, pageCount } from './pdf.js'
+import { merge, pageCount, rotate } from './pdf.js'
 
 export const ACTIONS = ['invoice', 'other', 'append', 'discard'] as const
 export type Action = (typeof ACTIONS)[number]
@@ -14,6 +14,8 @@ interface Scan {
   name: string
   /** null: protected or damaged, can't be joined with others */
   pages: number | null
+  /** Degrees clockwise for every page, applied when the document is sent */
+  turns?: number[]
 }
 interface Decided {
   type: DocType
@@ -137,7 +139,7 @@ export class Inbox {
       waiting: queue.length,
       queue: queue.slice(0, 6),
       previous: previous
-        ? { type: previous.type, scan: previous.scans.at(-1)!.id, pages: previous.scans.reduce((sum, scan) => sum + (scan.pages ?? 1), 0) }
+        ? { type: previous.type, scan: previous.scans.at(-1)!.id, turns: previous.scans.at(-1)!.turns, pages: previous.scans.reduce((sum, scan) => sum + (scan.pages ?? 1), 0) }
         : null,
       canAppend: !!previous && [...previous.scans, ...queue.slice(0, 1)].every(scan => scan.pages !== null),
       canUndo: !!last,
@@ -190,6 +192,23 @@ export class Inbox {
       state.last = { action, scan }
       // After undoing a new document, the one before it is the last again
       send(state, action === 'invoice' || action === 'other' ? 2 : 1)
+    })
+  }
+
+  /** One page by a quarter, or without a page the whole scan upside down. */
+  turn(session: unknown, id: unknown, page?: unknown): Promise<void> {
+    return this.change(state => {
+      this.own(state, session)
+      const scan = state.queue[0]
+      if (!scan || scan.id !== id) throw new UserError(409, 'Dieser Scan ist schon zugeordnet.')
+      if (scan.pages === null) throw new UserError(409, 'Geschützte oder beschädigte PDFs können nicht gedreht werden.')
+      if (page !== undefined && !(Number.isInteger(page) && Number(page) >= 1 && Number(page) <= scan.pages)) {
+        throw new UserError(400, `page must be from 1 to ${scan.pages}.`)
+      }
+      scan.turns = Array.from({ length: scan.pages }, (_, index) => {
+        const old = scan.turns?.[index] ?? 0
+        return page === undefined ? (old + 180) % 360 : page === index + 1 ? (old + 90) % 360 : old
+      })
     })
   }
 
@@ -250,7 +269,10 @@ export class Inbox {
     for (const job of this.state.jobs.filter(item => item.state === 'open')) {
       try {
         const parts = []
-        for (const scan of job.scans) parts.push(await readFile(this.path(scan.id)))
+        for (const scan of job.scans) {
+          const file = await readFile(this.path(scan.id))
+          parts.push(scan.turns?.some(Boolean) ? await rotate(file, scan.turns) : file)
+        }
         const pdf = parts.length === 1 ? parts[0] : await merge(parts)
         const task = await this.paperless.upload(pdf, `${job.title}.pdf`, job.title, job.type, `Stapelimport von ${job.by}`)
         await this.update(job.id, { state: 'sent', task, sentAt: Date.now() })

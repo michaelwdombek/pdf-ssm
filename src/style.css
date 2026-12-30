@@ -120,7 +120,10 @@ summary { cursor: pointer; font-weight: 600; }
 .import-current { display: grid; justify-items: center; }
 .import-current p { margin: 0 0 0.4rem; overflow-wrap: anywhere; }
 /* A portrait page fits between the header and the keys */
-.import-current .pages { width: min(100%, max(20rem, calc((100vh - 17rem) / 1.414))); }
+.import-current .pages { display: flex; flex-wrap: wrap; justify-content: center; width: 100%; max-width: none; }
+.import-current .pages > div { width: min(100%, max(20rem, calc((100vh - 20rem) / 1.414))); }
+.page-title { display: flex; align-items: center; gap: 0.4rem; margin-bottom: 0.3rem; }
+main:has(.import) { max-width: 1800px; }
 kbd { display: inline-block; min-width: 1.7rem; padding: 0 0.4rem; text-align: center; font: inherit; font-weight: 700; border: 1px solid var(--muted); border-bottom-width: 3px; border-radius: 6px; background: white; color: #1b2027; }
 
 @media (max-width: 800px) {
@@ -130,6 +133,7 @@ kbd { display: inline-block; min-width: 1.7rem; padding: 0 0.4rem; text-align: c
   .import-next { display: none; }
   .import { padding-bottom: 6rem; }
   .keys { gap: 0.4rem; padding: 0.5rem; }
+  .keys button { padding: 0.4rem 0.6rem; }
   .columns { grid-template-columns: 1fr; }
   .upload strong { font-size: 1.1rem; }
 }

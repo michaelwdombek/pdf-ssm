@@ -6,6 +6,7 @@ interface Scan {
   id: string
   name: string
   pages: number | null
+  turns?: number[]
 }
 interface Job {
   id: string
@@ -20,19 +21,20 @@ export interface ImportState {
   owner: string | null
   waiting: number
   queue: Scan[]
-  previous: { type: DocType; scan: string; pages: number } | null
+  previous: { type: DocType; scan: string; turns?: number[]; pages: number } | null
   canAppend: boolean
   canUndo: boolean
   decided: number
   failed: number
   jobs: Job[]
 }
-type Action = 'invoice' | 'other' | 'append' | 'discard' | 'undo'
+type Action = 'invoice' | 'other' | 'append' | 'discard' | 'turn' | 'undo'
 
 const KEYS: { action: Action; keys: string[]; cap: string; label: string }[] = [
   { action: 'invoice', keys: ['r'], cap: 'R', label: 'Rechnung' },
   { action: 'other', keys: ['s'], cap: 'S', label: 'Sonstiges' },
   { action: 'append', keys: ['a'], cap: 'A', label: 'Zum vorherigen' },
+  { action: 'turn', keys: ['d'], cap: 'D', label: 'Umdrehen' },
   // Laptops from Apple have no Delete key
   { action: 'discard', keys: ['delete', 'backspace'], cap: 'Entf', label: 'Verwerfen' },
   { action: 'undo', keys: ['z'], cap: 'Z', label: 'Rückgängig' },
@@ -177,6 +179,7 @@ export function Import() {
     (action: Action) => {
       if (!state?.mine || busy) return false
       if (action === 'undo') return state.canUndo
+      if (action === 'turn') return !!current && current.pages !== null
       return !!current && (action !== 'append' || state.canAppend)
     },
     [state, busy, current],
@@ -185,6 +188,7 @@ export function Import() {
     (action: Action) => {
       if (!possible(action)) return
       if (action === 'undo') void change('/import/undo')
+      else if (action === 'turn') void change('/import/turn', { scan: current!.id })
       else void change('/import/decide', { scan: current!.id, action })
     },
     [possible, change, current],
@@ -293,7 +297,12 @@ export function Import() {
           {state.previous ? (
             <>
               <span className="muted">{TYPES[state.previous.type]}, {pagesText(state.previous.pages)}</span>
-              <Pages key={state.previous.scan} url={fileUrl(state.previous.scan)} />
+              <Pages
+                key={state.previous.scan}
+                url={fileUrl(state.previous.scan)}
+                turns={state.previous.turns}
+                title={(page, count) => <span className="page-title">Seite {state.previous!.pages - count + page}</span>}
+              />
             </>
           ) : (
             <span className="muted">Noch keins</span>
@@ -307,7 +316,19 @@ export function Import() {
                 <p>
                   <strong>{scan.name}</strong> <span className="muted">{pagesText(scan.pages)}</span>
                 </p>
-                <Pages url={fileUrl(scan.id)} />
+                <Pages
+                  url={fileUrl(scan.id)}
+                  turns={scan.turns}
+                  title={(page, count) => (
+                    <div className="page-title">
+                      <strong>Seite {page}</strong> <span className="muted">von {count}</span>
+                      <span className="grow" />
+                      <button className="small" disabled={busy} aria-label={`Seite ${page} nach rechts drehen`} onClick={() => void change('/import/turn', { scan: scan.id, page })}>
+                        ↻ Drehen
+                      </button>
+                    </div>
+                  )}
+                />
               </div>
             ))
           ) : (

@@ -18,13 +18,14 @@ async function sample(width: number): Promise<Buffer> {
 async function setup(t: TestContext, scans: number) {
   const root = await mkdtemp(join(tmpdir(), 'inbox-'))
   t.after(() => rm(root, { recursive: true }))
-  const sent: { title: string; type: string; origin: string; widths: number[] }[] = []
+  const sent: { title: string; type: string; origin: string; widths: number[]; turns: number[] }[] = []
   const paperless = {
     offline: false,
     result: { state: 'done', document: 7 } as Awaited<ReturnType<ConstructorParameters<typeof Inbox>[1]['task']>>,
     async upload(file: Buffer, _name: string, title: string, type: string, origin: string) {
       if (paperless.offline) throw new Error('offline')
-      sent.push({ title, type, origin, widths: (await PDFDocument.load(file)).getPages().map(page => page.getWidth()) })
+      const pages = (await PDFDocument.load(file)).getPages()
+      sent.push({ title, type, origin, widths: pages.map(page => page.getWidth()), turns: pages.map(page => page.getRotation().angle) })
       return `task-${sent.length}`
     },
     async task() {
@@ -75,6 +76,21 @@ test('undo every action, once', async t => {
   await decide('append', 'other', 'other')
   await inbox.work()
   assert.deepEqual(sent.map(doc => doc.widths), [[401, 402]])
+})
+
+test('turned pages stay turned, also after undo and append', async t => {
+  const { inbox, session, sent, decide } = await setup(t, 2)
+  const turn = (page?: number) => inbox.turn(session, inbox.view().queue[0].id, page)
+  await turn()
+  await decide('invoice')
+  await inbox.undo(session)
+  assert.deepEqual(inbox.view().queue[0].turns, [180])
+  await turn(1)
+  await assert.rejects(turn(2), /from 1 to 1/)
+  await decide('invoice', 'append')
+  await inbox.finish(session)
+  await inbox.work()
+  assert.deepEqual([sent[0].widths, sent[0].turns], [[401, 402], [270, 0]])
 })
 
 test('wrong decisions are refused', async t => {

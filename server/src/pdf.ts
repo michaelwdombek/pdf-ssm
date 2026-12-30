@@ -91,6 +91,13 @@ export async function stamp(bytes: Buffer, items: (ImageItem | TextItem)[]): Pro
   return Buffer.from(await pdf.save())
 }
 
+/** turns: degrees clockwise for every page, in addition to the rotation it has already. */
+export async function rotate(bytes: Buffer, turns: number[]): Promise<Buffer> {
+  const pdf = await load(bytes)
+  pdf.getPages().forEach((page, index) => page.setRotation(degrees((page.getRotation().angle + (turns[index] ?? 0) + 360) % 360)))
+  return Buffer.from(await pdf.save())
+}
+
 export async function merge(files: Buffer[]): Promise<Buffer> {
   const result = await PDFDocument.create()
   for (const file of files) {
