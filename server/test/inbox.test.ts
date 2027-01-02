@@ -166,6 +166,44 @@ test('a split scan becomes several documents without foreign pages', async t => 
   assert.equal(await stored(), 0)
 })
 
+test('a removed page is not sent and can come back', async t => {
+  const { inbox, session, sent, files, stored } = await setup(t, 1)
+  const pdf = await PDFDocument.create()
+  for (let i = 1; i <= 4; i++) pdf.addPage([500 + i, 600]).drawRectangle({ x: 1, y: 1, width: i, height: 1 })
+  await inbox.add('pile.pdf', Buffer.from(await pdf.save()))
+  const scan = () => inbox.view().queue[0]
+  const pages = () => scan().sheets.map(sheet => [sheet.page, sheet.turn])
+  const single = scan()
+  await assert.rejects(inbox.remove(session, single.id, single.sheets[0]), /letzte Seite/)
+  await inbox.decide(session, inbox.view().queue[1].id, 'append')
+  const [only, first, second, third, fourth] = scan().sheets
+  for (const wrong of [undefined, {}, { ...first, page: 9 }]) await assert.rejects(inbox.remove(session, scan().id, wrong), /nicht mehr/)
+
+  // Changes to the other pages survive when the page comes back
+  await inbox.remove(session, scan().id, second)
+  await assert.rejects(inbox.remove(session, scan().id, second), /nicht mehr/)
+  await inbox.arrange(session, scan().id, [only, { ...first, turn: 180 }, third, fourth])
+  await inbox.undo(session)
+  assert.deepEqual(pages(), [[1, 0], [1, 180], [2, 0], [3, 0], [4, 0]])
+  await assert.rejects(inbox.undo(session), /nichts rückgängig/)
+
+  // The file of a removed page stays as long as it can come back
+  await inbox.remove(session, scan().id, only)
+  assert.equal(await stored(), 2)
+  await inbox.undo(session)
+  assert.equal(scan().pages, 5)
+  await inbox.remove(session, scan().id, only)
+  await inbox.remove(session, scan().id, fourth)
+  assert.equal(await stored(), 1)
+  await inbox.decide(session, scan().id, 'invoice')
+  await inbox.finish(session)
+  await inbox.work()
+  assert.deepEqual(sent.map(doc => doc.widths), [[501, 502, 503]])
+  const inside = (await PDFDocument.load(files[0])).context.enumerateIndirectObjects().filter(([, object]) => String(object).includes('/Type /Page\n'))
+  assert.equal(inside.length, 3)
+  assert.equal(await stored(), 0)
+})
+
 test('wrong decisions are refused', async t => {
   const { inbox, session, decide } = await setup(t, 2)
   const [first] = inbox.view().queue

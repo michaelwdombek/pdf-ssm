@@ -38,7 +38,8 @@ interface State {
   queue: Scan[]
   /** Decided, but not sent: the next decision can still append to the last one or be undone */
   docs: Decided[]
-  last: { action: Action | 'split'; scan: Scan; index?: number; waiting?: boolean; parts?: number } | null
+  /** remove: scan has only the removed page, position is where it was */
+  last: { action: Action | 'split' | 'remove'; scan: Scan; index?: number; waiting?: boolean; parts?: number; position?: number } | null
   jobs: Job[]
   /** For the titles: batch-20261230-001 */
   counter: { day: string; number: number }
@@ -234,6 +235,21 @@ export class Inbox {
     })
   }
 
+  /** Takes one page out of a waiting scan, such as an empty back page. The last page stays, whole scans are discarded. */
+  remove(session: unknown, id: unknown, sheet: unknown): Promise<void> {
+    return this.change(state => {
+      this.own(state, session)
+      const index = state.queue.findIndex(item => item.id === id)
+      if (index < 0) throw new UserError(409, 'Dieser Scan ist schon zugeordnet.')
+      const scan = state.queue[index]
+      const position = sheet ? scan.sheets.findIndex(item => key(item) === key(sheet as Sheet)) : -1
+      if (position < 0) throw new UserError(409, 'Diese Seite gibt es in diesem Scan nicht mehr.')
+      if (scan.sheets.length === 1) throw new UserError(409, 'Die letzte Seite kann nicht entfernt werden. Verwirf stattdessen den ganzen Scan.')
+      state.last = { action: 'remove', scan: { ...scan, sheets: scan.sheets.splice(position, 1) }, index, position }
+      send(state, 1)
+    })
+  }
+
   /** starts: position of the first page of every part after the first one, like split() for documents. */
   split(session: unknown, id: unknown, starts: unknown): Promise<void> {
     return this.change(state => {
@@ -260,7 +276,13 @@ export class Inbox {
     return this.change(state => {
       this.own(state, session)
       if (!state.last) throw new UserError(409, 'Es gibt nichts rückgängig zu machen.')
-      const { action, scan, index = 0, waiting, parts = 0 } = state.last
+      const { action, scan, index = 0, waiting, parts = 0, position = 0 } = state.last
+      if (action === 'remove') {
+        // Only the page comes back, changes to the other pages since then stay
+        state.queue[index].sheets.splice(position, 0, ...scan.sheets)
+        state.last = null
+        return
+      }
       if (action === 'append' && waiting) {
         const before = state.queue[index - 1]
         before.sheets = before.sheets.filter(sheet => !scan.sheets.some(item => key(item) === key(sheet)))

@@ -35,7 +35,7 @@ export interface ImportState {
   failed: number
   jobs: Job[]
 }
-type Action = 'left' | 'right' | 'flip' | 'split' | 'back' | 'next' | 'invoice' | 'other' | 'append' | 'discard' | 'turn' | 'undo'
+type Action = 'left' | 'right' | 'flip' | 'remove' | 'split' | 'back' | 'next' | 'invoice' | 'other' | 'append' | 'discard' | 'turn' | 'undo'
 
 interface Key {
   action: Action
@@ -47,6 +47,7 @@ const PAGE_KEYS: Key[] = [
   { action: 'left', keys: ['arrowleft'], cap: '←', label: 'Seite zurück' },
   { action: 'right', keys: ['arrowright'], cap: '→', label: 'Seite weiter' },
   { action: 'flip', keys: ['f'], cap: 'F', label: 'Seite umdrehen' },
+  { action: 'remove', keys: ['x'], cap: 'X', label: 'Seite entfernen' },
   { action: 'split', keys: ['t'], cap: 'T', label: 'Vor dieser Seite trennen' },
 ]
 const SCAN_KEYS: Key[] = [
@@ -149,13 +150,14 @@ function Sheets({ sheets, pdfs, children }: { sheets: Sheet[]; pdfs: Pdfs; child
   })
 }
 
-function ScanPages({ scan, pdfs, selected, busy, onSelect, onArrange, onSplit }: {
+function ScanPages({ scan, pdfs, selected, busy, onSelect, onArrange, onRemove, onSplit }: {
   scan: Scan
   pdfs: Pdfs
   selected: number
   busy: boolean
   onSelect: (index: number) => void
   onArrange: (sheets: Sheet[]) => void
+  onRemove: (index: number) => void
   onSplit: (index: number) => void
 }) {
   const box = useRef<HTMLDivElement>(null)
@@ -203,6 +205,21 @@ function ScanPages({ scan, pdfs, selected, busy, onSelect, onArrange, onSplit }:
               >
                 ↻ 90°
               </button>
+              {scan.sheets.length > 1 && (
+                <button
+                  className="small"
+                  disabled={busy}
+                  title="Seite entfernen"
+                  aria-label={`Seite ${index + 1} entfernen`}
+                  onClick={event => {
+                    // Would select the page that is about to go
+                    event.stopPropagation()
+                    onRemove(index)
+                  }}
+                >
+                  ✕
+                </button>
+              )}
             </div>
             {page}
           </div>
@@ -309,6 +326,7 @@ export function Import() {
       if (busy) return false
       if (action === 'undo') return state.canUndo
       if (action === 'split') return selected > 0
+      if (action === 'remove') return (current?.sheets.length ?? 0) > 1
       if (action === 'turn' || action === 'flip') return !!current && current.pages !== null
       return !!current && (action !== 'append' || (current.pages !== null && !!(before ?? state.previous) && (before ?? state.previous)!.pages !== null))
     },
@@ -320,6 +338,14 @@ export function Import() {
   )
   // starts: positions from 1, the first part stays on the screen
   const split = useCallback((scan: Scan, starts: number[]) => void change('/import/split', { scan: scan.id, starts }), [change])
+  const remove = useCallback(
+    async (scan: Scan, item: number) => {
+      // The next page takes its place, so several empty pages can go one after the other
+      const next = scan.sheets[item + 1] ?? scan.sheets[item - 1]
+      if (await change('/import/remove', { scan: scan.id, sheet: scan.sheets[item] })) setChosen(sheetKey(next))
+    },
+    [change],
+  )
   const act = useCallback(
     async (action: Action) => {
       if (!possible(action)) return
@@ -331,6 +357,8 @@ export function Import() {
         setChosen(sheetKey(current!.sheets[selected + (action === 'right' ? 1 : -1)]))
       } else if (action === 'flip') {
         arrange(current!, current!.sheets.map((sheet, item) => (item === selected ? turned(sheet, 180) : sheet)))
+      } else if (action === 'remove') {
+        void remove(current!, selected)
       } else if (action === 'split') {
         split(current!, [selected + 1])
       } else if (action === 'turn') {
@@ -338,15 +366,25 @@ export function Import() {
       } else if (action === 'undo') {
         // Show what came back
         const result = await change('/import/undo')
-        const back = result?.queue.findIndex(scan => !scans.some(old => old.id === scan.id)) ?? -1
-        if (back >= 0) setShown({ id: result!.queue[back].id, index: back })
+        const added = (scan: Scan) => {
+          const old = scans.find(item => item.id === scan.id)
+          return scan.sheets.find(sheet => !old?.sheets.some(item => sheetKey(item) === sheetKey(sheet)))
+        }
+        const isNew = (scan: Scan) => !scans.some(old => old.id === scan.id)
+        const back = result?.queue.findIndex(scan => isNew(scan) || added(scan)) ?? -1
+        if (back >= 0) {
+          const scan = result!.queue[back]
+          setShown({ id: scan.id, index: back })
+          const sheet = added(scan)
+          if (sheet) setChosen(sheetKey(sheet))
+        }
       } else if (action === 'append' && before) {
         // The document that both are part of now still needs a decision
         if (await change('/import/decide', { scan: current!.id, action })) setShown({ id: before.id, index: index - 1 })
       }
       else void change('/import/decide', { scan: current!.id, action })
     },
-    [possible, change, arrange, split, state, current, before, index, selected],
+    [possible, change, arrange, remove, split, state, current, before, index, selected],
   )
 
   useEffect(() => {
@@ -515,6 +553,7 @@ export function Import() {
                   busy={busy}
                   onSelect={item => setChosen(sheetKey(scan.sheets[item]))}
                   onArrange={next => arrange(scan, next)}
+                  onRemove={item => void remove(scan, item)}
                   onSplit={item => split(scan, [item + 1])}
                 />
               </div>
